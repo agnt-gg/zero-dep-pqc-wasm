@@ -1,4 +1,4 @@
-# External audit readiness: `pqc_core` v1.1.0
+# External audit readiness: `pqc_core` v1.1.1
 
 This document is written for a reviewer who has not seen the code before. It lists what exists, what evidence backs it, and where we think review time is best spent. No independent audit has been performed yet.
 

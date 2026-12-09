@@ -61,16 +61,24 @@ let exp = null;
 let mem = null;
 let arenaBase = 0;
 
+// PQC_WASM_SIMD128=1 runs every gate against the SIMD128 build instead of the portable one.
+const SIMD128 = process.env.PQC_WASM_SIMD128 === '1';
+const wasmVariant = SIMD128 ? 'SIMD128' : 'portable';
+const wasmTargetDir = SIMD128 ? `${targetDir}-simd128` : targetDir;
+const wasmDistName = SIMD128 ? 'pqc_core_simd128.wasm' : 'pqc_core.wasm';
+const wasmEnv = { ...process.env, CARGO_TARGET_DIR: wasmTargetDir };
+if (SIMD128) wasmEnv.RUSTFLAGS = '-C target-feature=+simd128';
+
 try {
   execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown'], {
     cwd: buildDir,
     stdio: 'pipe',
     timeout: 180_000,
-    env: { ...process.env, CARGO_TARGET_DIR: targetDir },
+    env: wasmEnv,
   });
-  const builtWasm = path.join(targetDir, 'wasm32-unknown-unknown/release/pqc_core.wasm');
+  const builtWasm = path.join(wasmTargetDir, 'wasm32-unknown-unknown/release/pqc_core.wasm');
   wasmBytes = fs.readFileSync(builtWasm);
-  if (buildDir === here) fs.writeFileSync(path.join(distDir, 'pqc_core.wasm'), wasmBytes);
+  if (buildDir === here) fs.writeFileSync(path.join(distDir, wasmDistName), wasmBytes);
   wasmMod = new WebAssembly.Module(wasmBytes);
   const imports = WebAssembly.Module.imports(wasmMod);
   if (imports.length !== 0) {
@@ -80,7 +88,7 @@ try {
     exp = wasmInst.exports;
     mem = exp.memory;
     arenaBase = exp.wasm_arena_ptr();
-    report.wasmBuild = { ok: true, detail: `built ${(wasmBytes.length / 1024).toFixed(1)} KB freestanding .wasm, 0 host imports` };
+    report.wasmBuild = { ok: true, detail: `built ${(wasmBytes.length / 1024).toFixed(1)} KB freestanding ${wasmVariant} .wasm, 0 host imports` };
   }
 } catch (err) {
   const msg = (err.stderr || err.stdout || err.message || String(err)).toString().trim().slice(-500);
@@ -120,8 +128,15 @@ function auditWasmBytecode(bytes) {
     do { b = view[pos++]; } while (b & 0x80);
   };
 
+  // Floating-point instructions in the SIMD (0xFD-prefixed) opcode space: f32x4 / f64x2 splat,
+  // lane access, comparisons, arithmetic, rounding and int<->float conversions.
+  const simdFloatSubOps = new Set([0x13, 0x14, 0x1f, 0x20, 0x21, 0x22, 0x5e, 0x5f, 0x67, 0x68, 0x69, 0x6a, 0x74, 0x75, 0x7a, 0x94]);
+  for (let s = 0x41; s <= 0x4c; s++) simdFloatSubOps.add(s);
+  for (let s = 0xe0; s <= 0xff; s++) simdFloatSubOps.add(s);
+
   let codeCount = 0;
   let floatOps = 0;
+  let simdOps = 0;
   const exportIndices = new Set();
   const fnCalls = new Map();
   const fnDivRem = new Map();
@@ -216,6 +231,24 @@ function auditWasmBytecode(bytes) {
             } else if (sub === 13 || sub === 15 || sub === 16 || sub === 17) {
               readUleb();
             }
+          } else if (op === 0xfd) {
+            // SIMD prefix: LEB128 sub-opcode followed by its immediates. The SIMD instruction
+            // set has no integer division or remainder, so only float sub-opcodes are counted.
+            const sub = readUleb();
+            simdOps++;
+            if (simdFloatSubOps.has(sub)) floatOps++;
+            if (sub <= 0x0b || sub === 0x5c || sub === 0x5d) {
+              readUleb(); // align
+              readUleb(); // offset
+            } else if (sub === 0x0c || sub === 0x0d) {
+              pos += 16; // v128.const bytes or shuffle lanes
+            } else if (sub >= 0x15 && sub <= 0x22) {
+              pos++; // lane index
+            } else if (sub >= 0x54 && sub <= 0x5b) {
+              readUleb(); // align
+              readUleb(); // offset
+              pos++; // lane index
+            }
           } else if (op === 0x1c) {
             const cnt = readUleb();
             pos += cnt;
@@ -252,7 +285,7 @@ function auditWasmBytecode(bytes) {
   }
   return {
     ok: codeCount > 0 && floatOps === 0 && reachableDivRem === 0,
-    detail: `scanned ${codeCount} WASM funcs (${reachable.size} reachable from ${exportIndices.size} exports): floatOps=${floatOps}, reachableDivRem=${reachableDivRem}, deadCoreFmtVtableDiv=${deadVtableDivRem}${badReachable.length ? ` [${badReachable.join(',')}]` : ''}`,
+    detail: `scanned ${codeCount} WASM funcs (${reachable.size} reachable from ${exportIndices.size} exports): floatOps=${floatOps}, reachableDivRem=${reachableDivRem}, simdOps=${simdOps}, deadCoreFmtVtableDiv=${deadVtableDivRem}${badReachable.length ? ` [${badReachable.join(',')}]` : ''}`,
   };
 }
 report.wasmBytecode = auditWasmBytecode(wasmBytes);

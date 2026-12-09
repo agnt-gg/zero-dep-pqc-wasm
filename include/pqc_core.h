@@ -1,5 +1,5 @@
 /*
- * pqc_core.h — C99 ABI for pqc_core v1.1.0 (Zero-Dependency Post-Quantum Cryptography Core)
+ * pqc_core.h — C99 ABI for pqc_core v1.1.1 (Zero-Dependency Post-Quantum Cryptography Core)
  *
  * All pointer arguments are checked for null, length overflow, and input/output aliasing.
  * Invalid pointer arguments return PQC_ERR_INVALID_PTR (-100).

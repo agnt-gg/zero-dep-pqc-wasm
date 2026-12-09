@@ -1,4 +1,4 @@
-# Security Policy: `pqc_core` v1.1.0
+# Security Policy: `pqc_core` v1.1.1
 
 ## Audit status
 
@@ -40,7 +40,7 @@ Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module struc
 - Compromise of the host's entropy source.
 - Loss or theft of a recipient's secret key, and the absence of forward secrecy that follows from the design.
 
-## Verification summary (v1.1.0)
+## Verification summary (v1.1.1)
 
 - 56 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only)
 - 14 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source

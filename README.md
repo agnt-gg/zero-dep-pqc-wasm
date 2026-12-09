@@ -8,7 +8,7 @@ Post-quantum cryptography with no single point of trust. Not a standards body, n
 - Live demo (runs offline, makes no network requests): https://agnt.gg/creation?id=IPfK1pfe
 - Objections and answers: [docs/OBJECTIONS.md](docs/OBJECTIONS.md)
 
-> **Status.** Version 1.1.0. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
+> **Status.** Version 1.1.1. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
 
 ## The idea in three sentences
 
@@ -50,6 +50,7 @@ cargo test --release --lib
 rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown
 node ratchet-checks.mjs
+PQC_WASM_SIMD128=1 node ratchet-checks.mjs   # the same 16 gates against the SIMD128 build
 
 # 3. Kernel-check all 56 Lean theorems and print the axioms each one uses
 cd proofs
@@ -69,10 +70,10 @@ docker build -f Dockerfile.reproducible .
 
 What the 16 gates check, in order: no third-party crates; a WASM build with 0 imports; a bytecode audit (0 floating-point opcodes, 0 reachable division or remainder opcodes); the 7-pillar parameter audit (`0x7f`); Keccak, AES-GCM and X25519 vectors; ML-KEM-1024 vectors; **all 100 FrodoKEM-1344 reference vectors**; ML-DSA-87 and SLH-DSA vectors; seal, open and tamper rejection for all four suites; a scan of the whole linear memory for surviving secrets; timing tests; the native test suite; and an end-to-end run through the public JS wrapper and the demo page.
 
-Continuous integration runs the same steps, plus Miri, Valgrind taint tracking with a failing exit code, and the differential fuzzer. Current published artifacts:
+Continuous integration runs the same steps against both the portable and the SIMD128 build, plus Miri, Valgrind taint tracking with a failing exit code, and the differential fuzzer. Current published artifacts:
 
-- `dist/pqc_core.wasm` (217.2 KB) SHA-256 `ca6b0b58e04043552643034e0a1c37e2fa5df437ce4c8896f952935ed8f43768`
-- `dist/pqc_core_simd128.wasm` (260.4 KB) SHA-256 `5e8acbf52d0b39274d2430fb7d7ac78b79dff3b5a34f70f087112e29792524f2`
+- `dist/pqc_core.wasm` (216.6 KB) SHA-256 `fdac953227183f8ed2330974523da587ec397ad8d4272f8872b73d180f2571ad`
+- `dist/pqc_core_simd128.wasm` (260.4 KB) SHA-256 `b426efc44e47382d76bfd441944887878487ab042390c74be8e628883ba1ed05`
 
 ### The 7-pillar parameter audit
 

@@ -118,13 +118,7 @@ fn check_curve25519_rigidity() -> bool {
         return false;
     }
     let out = crate::x25519::x25519_scalarmult(&RFC7748_SCALAR, &RFC7748_U);
-    let mut diff = 0u8;
-    let mut i = 0;
-    while i < 32 {
-        diff |= out[i] ^ RFC7748_OUT[i];
-        i += 1;
-    }
-    diff == 0
+    crate::ct::ct_eq(&out, &RFC7748_OUT) == 1
 }
 
 fn check_mlkem1024_rigidity() -> bool {

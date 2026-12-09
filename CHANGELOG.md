@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- The Curve25519 audit pillar compares its result with `ct::ct_eq`. With rustc 1.97.1 (LLVM 22.1.6) and `+simd128`, the hand-written comparison loop used in 1.1.0 was compiled incorrectly, so `verifyParameterRigidity()` returned `0x7b` in the SIMD128 build. X25519 itself and every other operation were correct in both builds; the portable build was unaffected.
+- The 16 gates now also run against the SIMD128 build (`PQC_WASM_SIMD128=1 node ratchet-checks.mjs`), locally and in CI.
+
 ## 1.1.0
 
 Additive release. Suites 1 and 2, every v1.0 envelope and every v1.0 export are unchanged.

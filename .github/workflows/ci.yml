@@ -28,6 +28,8 @@ jobs:
           cp target-simd128/wasm32-unknown-unknown/release/pqc_core.wasm dist/pqc_core_simd128.wasm
       - name: 16-Gate Ratchet Suite (386 KATs, WASM opcode audit, memory canary, dudect)
         run: node ratchet-checks.mjs
+      - name: 16-Gate Ratchet Suite against the SIMD128 build
+        run: PQC_WASM_SIMD128=1 node ratchet-checks.mjs
 
   miri-and-kani:
     runs-on: ubuntu-latest
