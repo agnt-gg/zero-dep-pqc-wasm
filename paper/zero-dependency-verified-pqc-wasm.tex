@@ -138,7 +138,7 @@ Lean 4.36.0 & Mathematical facts the code relies on (five modules) & 56 / 56 the
 Kani 0.68.0 (CBMC) & Bit-precise properties of Rust functions over all inputs & 14 / 14 harnesses \\
 Miri & Undefined behaviour and aliasing in the test suite & 10 tests, 0 findings \\
 Valgrind 3.22.0 & Secret-dependent branches and indices, SIMD and scalar builds & 0 findings, enforced by exit code \\
-Hardware timing & Paired $t$-test, valid versus rejected or extreme versus random inputs & $|t| \le 0.88$ locally, $\le 3.15$ in CI (threshold 4.5) \\
+Hardware timing & Paired $t$-test, valid versus rejected or extreme versus random inputs; a secondary check & under 4.5 within three attempts; $|t| \le 0.88$ locally, noisy on shared CI hardware \\
 WebAssembly timing & Same test against both WASM builds & below 4.5 in every run (largest observed 3.39) \\
 Official vectors & NIST ACVP, Wycheproof, FrodoKEM reference file & 386 / 386 \\
 Differential fuzzing & OpenSSL 3.0.13, cross-build comparison, envelope mutation & 68,503 / 68,503 \\

@@ -99,7 +99,7 @@ Being precise here matters more than a long list.
 | **Kani** (CBMC) symbolic proofs | Bit-precise properties of the real Rust functions, for every possible input: constant-time helpers, reductions, decompositions, the FrodoKEM sampler and codec, pointer-range checks | 14 / 14 harnesses |
 | **Miri** | Undefined behaviour and aliasing in the test suite, including the C ABI layer | 10 tests, 0 findings |
 | **Valgrind** taint tracking | Secret-dependent branches and memory indices in X25519, AES-GCM, ML-KEM, FrodoKEM (key generation, encapsulation, both decapsulation paths) and both hybrid vault opens | 0 findings in SIMD and scalar builds |
-| **Timing** (`rdtscp`, paired t-test) | Valid versus rejected ciphertexts, extreme versus random keys, for ML-KEM, FrodoKEM, X25519 and AES-GCM | All below the 4.5 threshold: \|t\| at most 0.88 on the development machine and 3.15 in CI. The statistic varies by machine and run. |
+| **Timing** (`rdtscp`, paired t-test) | Valid versus rejected ciphertexts, extreme versus random keys, for ML-KEM, FrodoKEM, X25519 and AES-GCM | A secondary check: it passes when all four are under the 4.5 threshold within three attempts. On the development machine \|t\| was at most 0.88. On shared CI hardware single attempts are noisy (AES-GCM has ranged from 2.6 to 8.7, changing sign between runs). Taint tracking above is the primary constant-time evidence. |
 | **Official test vectors** | NIST ACVP, Wycheproof, and the FrodoKEM reference file | 386 / 386 |
 | **Differential fuzzing** | Against OpenSSL, between build profiles, and adversarial envelope mutation | 68,503 / 68,503 cases |
 | **Memory hygiene** | Scan of all 1,792 KB of WASM linear memory after use | 0 surviving secret bytes |
