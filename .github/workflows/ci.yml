@@ -1,0 +1,94 @@
+name: pqc_core Verification & Reproducibility CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-wasm-and-kats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pure safe scalar build (no FFI, no SIMD)
+        run: cargo test --release --lib --no-default-features --locked
+      - name: Native SIMD build & unit tests
+        run: cargo test --release --lib --locked
+      - name: Build portable & SIMD128 freestanding WASM
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --locked
+          cp target/wasm32-unknown-unknown/release/pqc_core.wasm dist/pqc_core.wasm
+          RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --target-dir target-simd128 --locked
+          cp target-simd128/wasm32-unknown-unknown/release/pqc_core.wasm dist/pqc_core_simd128.wasm
+      - name: 15-Gate Ratchet Suite (286 KATs, WASM opcode audit, memory canary, dudect)
+        run: node ratchet-checks.mjs
+
+  miri-and-kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - name: Miri UB & aliasing check
+        run: |
+          cargo +nightly miri test --lib -- \
+            --skip test_exhaustive_mldsa_decompose_division_free \
+            --skip test_exhaustive_mlkem_compress_division_free \
+            --skip test_mldsa87_fault_hardened_and_vault_e2e
+      - name: Install & run Kani CBMC symbolic proofs
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+          cargo kani --output-format=terse -j 2
+
+  ctgrind-and-diff-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Install Valgrind and Python cryptography oracle
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind libc6-dbg python3-cryptography
+      - name: Build SIMD & scalar Linux libraries
+        run: |
+          CARGO_TARGET_DIR=target-simd cargo build --release --lib --locked
+          CARGO_TARGET_DIR=target-scalar cargo build --release --lib --no-default-features --features ffi --locked
+      - name: Run Valgrind ctgrind & native RDTSCP dudect
+        run: |
+          gcc -O2 -DUSE_VALGRIND verify/ctgrind_bench.c target-simd/release/libpqc_core.a -Wl,--defsym,rust_eh_personality=0 -lm -o bench-simd
+          gcc -O2 -DUSE_VALGRIND verify/ctgrind_bench.c target-scalar/release/libpqc_core.a -Wl,--defsym,rust_eh_personality=0 -lm -o bench-scalar
+          valgrind --track-origins=yes ./bench-simd --ctgrind
+          valgrind --track-origins=yes ./bench-scalar --ctgrind
+          ./bench-simd --dudect 25000
+      - name: Run 66,000-case differential fuzzer vs OpenSSL
+        run: |
+          gcc -shared -fPIC -Wl,--whole-archive target-simd/release/libpqc_core.a -Wl,--no-whole-archive -Wl,--defsym,rust_eh_personality=0 -o libpqc_simd.so
+          gcc -shared -fPIC -Wl,--whole-archive target-scalar/release/libpqc_core.a -Wl,--no-whole-archive -Wl,--defsym,rust_eh_personality=0 -o libpqc_scalar.so
+          python3 verify/diff_fuzz.py ./libpqc_simd.so ./libpqc_scalar.so
+
+  lean4-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean 4.36.0 via elan
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - name: Compile and axiom-audit all 45 Lean 4 theorems
+        working-directory: proofs
+        run: |
+          lean -o PqcCore/Rigidity.olean PqcCore/Rigidity.lean
+          lean -o PqcCore/Arithmetic.olean PqcCore/Arithmetic.lean
+          lean -o PqcCore/Encryption.olean PqcCore/Encryption.lean
+          lean -o PqcCore/Hardening.olean PqcCore/Hardening.lean
+          OUT=$(LEAN_PATH=. lean VerifyAll.lean)
+          echo "$OUT"
+          if echo "$OUT" | grep -qE "sorryAx|ofReduceBool"; then exit 1; fi

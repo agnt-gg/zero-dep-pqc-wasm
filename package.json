@@ -1,0 +1,56 @@
+{
+  "name": "@agnt-gg/pqc-wasm",
+  "version": "1.0.0",
+  "description": "Zero-dependency, formally verified post-quantum cryptography in freestanding WebAssembly (FIPS 202/203/204/205 + AES-256-GCM + X25519 + APQW/APQS vaults)",
+  "author": "AGNT (https://agnt.gg)",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./dist/pqc-wasm.mjs",
+  "types": "./dist/pqc-wasm.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/pqc-wasm.d.ts",
+      "import": "./dist/pqc-wasm.mjs"
+    },
+    "./pqc_core.wasm": "./dist/pqc_core.wasm",
+    "./pqc_core_simd128.wasm": "./dist/pqc_core_simd128.wasm"
+  },
+  "files": [
+    "dist/pqc-wasm.mjs",
+    "dist/pqc-wasm.d.ts",
+    "dist/pqc_core.wasm",
+    "dist/pqc_core_simd128.wasm",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md"
+  ],
+  "keywords": [
+    "post-quantum",
+    "pqc",
+    "ml-kem",
+    "ml-dsa",
+    "slh-dsa",
+    "fips-203",
+    "fips-204",
+    "fips-205",
+    "webassembly",
+    "wasm",
+    "zero-dependency",
+    "lean4",
+    "kani"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agnt-gg/zero-dep-pqc-wasm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/agnt-gg/zero-dep-pqc-wasm/issues"
+  },
+  "homepage": "https://agnt.gg/whitepapers/zero-dependency-verified-pqc-wasm",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

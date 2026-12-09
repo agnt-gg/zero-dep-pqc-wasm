@@ -1,0 +1,34 @@
+# Reproducible Build Container for pqc_core v1.0.0
+# Builds deterministic freestanding WASM (portable + SIMD128) and native static library.
+FROM rust:1.97.1-slim-bookworm
+
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
+    SOURCE_DATE_EPOCH=1796774400 \
+    TZ=UTC \
+    LC_ALL=C.UTF-8 \
+    RUSTFLAGS="--remap-path-prefix=/work=/pqc_core"
+
+RUN rustup target add wasm32-unknown-unknown
+
+WORKDIR /work
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+
+# 1. Pure safe Rust verification (no FFI, no SIMD)
+RUN cargo build --release --lib --no-default-features --locked
+
+# 2. Portable freestanding WASM (0 host imports)
+RUN cargo build --release --target wasm32-unknown-unknown --locked && \
+    mkdir -p /out && \
+    cp target/wasm32-unknown-unknown/release/pqc_core.wasm /out/pqc_core.wasm
+
+# 3. WASM SIMD128 freestanding WASM (0 host imports)
+RUN RUSTFLAGS="--remap-path-prefix=/work=/pqc_core -C target-feature=+simd128" \
+    cargo build --release --target wasm32-unknown-unknown --target-dir target-simd128 --locked && \
+    cp target-simd128/wasm32-unknown-unknown/release/pqc_core.wasm /out/pqc_core_simd128.wasm
+
+# 4. Native x86_64/aarch64 staticlib (runtime-CPUID SIMD + scalar fallback)
+RUN cargo build --release --lib --locked && \
+    cp target/release/libpqc_core.a /out/libpqc_core.a && \
+    cd /out && sha256sum pqc_core.wasm pqc_core_simd128.wasm libpqc_core.a > SHA256SUMS.txt && \
+    cat SHA256SUMS.txt

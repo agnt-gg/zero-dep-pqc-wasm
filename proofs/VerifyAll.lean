@@ -1,0 +1,65 @@
+import PqcCore.Rigidity
+import PqcCore.Arithmetic
+import PqcCore.Encryption
+import PqcCore.Hardening
+
+/-!
+  VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
+  Audits all 45 kernel-checked theorems across 4 proof modules.
+  Every theorem depends strictly on standard Lean axioms
+  (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
+  ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
+-/
+
+-- Rigidity (7 theorems)
+#print axioms PqcCore.Rigidity.keccak_rc_matches_lfsr
+#print axioms PqcCore.Rigidity.boyar_peralta_eq_algebraic
+#print axioms PqcCore.Rigidity.boyar_peralta_left_inverse
+#print axioms PqcCore.Rigidity.boyar_peralta_injective
+#print axioms PqcCore.Rigidity.curve25519_a24_exact
+#print axioms PqcCore.Rigidity.curve25519_prime_mod_8
+#print axioms PqcCore.Rigidity.x25519_clamp_low_byte_divisible_by_8
+
+-- Arithmetic (14 theorems)
+#print axioms PqcCore.Arithmetic.mlkem_q_form
+#print axioms PqcCore.Arithmetic.mlkem_q_prime
+#print axioms PqcCore.Arithmetic.mlkem_zeta_primitive_256
+#print axioms PqcCore.Arithmetic.mlkem_qinv_identity
+#print axioms PqcCore.Arithmetic.mlkem_montgomery_congruence
+#print axioms PqcCore.Arithmetic.mlkem_inv_n_mont_exact
+#print axioms PqcCore.Arithmetic.mlkem_compress_divfree_exact_d1
+#print axioms PqcCore.Arithmetic.mlkem_compress_divfree_exact_d5
+#print axioms PqcCore.Arithmetic.mlkem_compress_divfree_exact_d11
+#print axioms PqcCore.Arithmetic.mlkem_decryption_noise_margin_correct
+#print axioms PqcCore.Arithmetic.mldsa_q_prime
+#print axioms PqcCore.Arithmetic.mldsa_zeta_primitive_512
+#print axioms PqcCore.Arithmetic.mldsa_montgomery_congruence
+#print axioms PqcCore.Arithmetic.mldsa_power2round_exact
+
+-- Encryption & Vault (12 theorems)
+#print axioms PqcCore.Encryption.ct_eq_iff
+#print axioms PqcCore.Encryption.ct_select_bytes_true
+#print axioms PqcCore.Encryption.ct_select_bytes_false
+#print axioms PqcCore.Encryption.ct_zeroize_spec
+#print axioms PqcCore.Encryption.xor_stream_involutive
+#print axioms PqcCore.Encryption.gcm_encrypt_decrypt_roundtrip
+#print axioms PqcCore.Encryption.gcm_decrypt_rejects_bad_tag
+#print axioms PqcCore.Encryption.fo_valid_ciphertext_returns_k_prime
+#print axioms PqcCore.Encryption.fo_tampered_ciphertext_returns_k_bar
+#print axioms PqcCore.Encryption.vault_seal_open_roundtrip
+#print axioms PqcCore.Encryption.vault_rejects_suite_mismatch
+#print axioms PqcCore.Encryption.vault_key_commitment_binding
+
+-- Hardening, X25519 5-Limb, NTT Inversion, APQS Streaming & FFI (12 theorems)
+#print axioms PqcCore.Hardening.x25519_p4_bias_exact
+#print axioms PqcCore.Hardening.x25519_sub_no_underflow
+#print axioms PqcCore.Hardening.x25519_carry_wrap_congruence
+#print axioms PqcCore.Hardening.mlkem_barrett_congruence
+#print axioms PqcCore.Hardening.ntt_butterfly_exact_inversion
+#print axioms PqcCore.Hardening.mldsa_center_q_sound
+#print axioms PqcCore.Hardening.stream_nonce_injective
+#print axioms PqcCore.Hardening.stream_chunk_roundtrip
+#print axioms PqcCore.Hardening.stream_rejects_truncation
+#print axioms PqcCore.Hardening.stream_rejects_reorder
+#print axioms PqcCore.Hardening.ffi_ranges_overlap_symmetric
+#print axioms PqcCore.Hardening.ffi_ranges_overlap_complete
