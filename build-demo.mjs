@@ -6,6 +6,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const wasmBytes = fs.readFileSync(path.join(here, 'dist/pqc_core.wasm'));
 const wasmB64 = wasmBytes.toString('base64');
 
+// Proof counts shown in the header badge. Keep in step with proofs/VerifyAll.lean and `cargo kani`.
+const LEAN_THEOREMS = 56;
+const KANI_PROOFS = 14;
+
 // Inline local League Spartan & Fira Code woff2 fonts from ../lwe-demo/src/fonts if available
 let fontCss = '';
 const fontsDir = path.resolve(here, '../../lwe-demo/src/fonts');
@@ -32,7 +36,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Zero-Dependency Post-Quantum WASM Core</title>
+<title>Verify, Don't Trust: Zero-Dependency Post-Quantum WASM Core</title>
 <link rel="icon" href="data:,">
 <style>
 ${fontCss}
@@ -188,27 +192,48 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .cyan-txt { color: var(--cyan); }
 .kv { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: var(--muted); }
 .kv b { color: var(--text); }
+.amap { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.amap th, .amap td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.amap th { color: var(--muted); font-weight: 600; }
+.amap td:first-child { color: var(--cyan); font-weight: 600; }
+.amap b { color: var(--green); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div>
-      <h1>Zero-Dependency Post-Quantum WASM Core</h1>
-      <div class="sub">100% from-scratch <code>#![no_std]</code> Rust &rarr; freestanding <code>pqc_core.wasm</code>. Zero third-party crates, zero <code>crypto.subtle</code>, zero external hash libraries, zero NIST P-curves.</div>
+      <h1>Verify, Don't Trust</h1>
+      <div class="sub">Post-quantum cryptography with no single point of trust. From-scratch <code>#![no_std]</code> Rust compiled to one freestanding <code>pqc_core.wasm</code>: zero third-party crates, zero <code>crypto.subtle</code>, zero host imports. Every constant is re-derived in front of you, and the conservative suites stay secure even if structured lattices or elliptic curves fall. This page makes no network requests.</div>
     </div>
     <div class="badges">
       <span class="badge ok" id="b-size">WASM ${(wasmBytes.length / 1024).toFixed(1)} KB</span>
       <span class="badge ok" id="b-imp">0 Host Imports</span>
-      <span class="badge ok">45 Lean 4 &middot; 11 Kani Proofs</span>
+      <span class="badge ok">${LEAN_THEOREMS} Lean 4 &middot; ${KANI_PROOFS} Kani Proofs</span>
       <span class="badge" id="b-rig">Rigidity: checking…</span>
-      <span class="badge pink">FIPS 202 / 203 / 204 / 205</span>
+      <span class="badge pink">Interop: FIPS 203 / 204 / 205 &middot; ISO FrodoKEM</span>
     </div>
   </header>
 
   <section id="rigidity">
-    <h2>Nothing-Up-My-Sleeve Parameter Rigidity Audit <span class="tag">LIVE IN-WASM PROOF</span></h2>
+    <h2>Nothing-Up-My-Sleeve Parameter Rigidity Audit <span class="tag">RECOMPUTED LIVE IN WASM</span></h2>
+    <div class="sub" style="max-width:none">Each constant below is recomputed from its defining formula inside the module on load, then compared with the value the code uses. A constant that cannot be explained cannot hide here.</div>
     <div class="pillars" id="pillars"></div>
+  </section>
+
+  <section id="assumptions">
+    <h2>What Has To Break <span class="tag">ASSUMPTION MAP</span></h2>
+    <div class="sub" style="max-width:none">Standards are used here as interoperability targets with public test vectors, not as an appeal to authority. Pick the suite whose failure condition you are comfortable with.</div>
+    <table class="amap">
+      <thead><tr><th>Suite</th><th>Key establishment</th><th>Confidentiality fails only if</th><th>Public key / KEM ciphertext</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>ML-KEM-1024</td><td>Module-LWE (structured lattice) is broken</td><td>1,568 B / 1,568 B</td></tr>
+        <tr><td>2</td><td>X25519 + ML-KEM-1024</td><td>X25519 <b>and</b> Module-LWE are both broken</td><td>1,600 B / 1,600 B</td></tr>
+        <tr><td>3</td><td>X25519 + ML-KEM-1024 + FrodoKEM-1344</td><td>X25519 <b>and</b> ML-KEM-1024 <b>and</b> FrodoKEM-1344 are all broken</td><td>23,120 B / 23,296 B</td></tr>
+        <tr><td>4</td><td>FrodoKEM-1344</td><td>Plain LWE (no ring, no module structure) is broken</td><td>21,520 B / 21,696 B</td></tr>
+      </tbody>
+    </table>
+    <div class="sub" style="max-width:none">Known limit, stated plainly: both post-quantum KEMs here are lattice-based. FrodoKEM removes the ring and module structure that structured-lattice cryptanalysis targets; it does not remove the lattice assumption itself, and a code-based KEM is not included yet. All suites also rely on Keccak (SHAKE, KMAC256) and AES-256-GCM. Signatures do have a non-lattice option: SLH-DSA-SHAKE-256s rests on hash functions only and is independent of ML-DSA-87.</div>
   </section>
 
   <div class="grid">
@@ -218,18 +243,20 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
         <div style="flex:1;min-width:200px">
           <label for="suite">Cipher Suite</label>
           <select id="suite">
-            <option value="1">Pure ML-KEM-1024 (ZERO Elliptic Curves)</option>
-            <option value="2">Hybrid Rigid X25519 + ML-KEM-1024 (CNSA 2.0 + Classical Hedge)</option>
+            <option value="3">3 &middot; Triple hybrid: X25519 + ML-KEM-1024 + FrodoKEM-1344</option>
+            <option value="2">2 &middot; Hybrid: X25519 + ML-KEM-1024</option>
+            <option value="4">4 &middot; FrodoKEM-1344 only (no rings, no curves)</option>
+            <option value="1">1 &middot; ML-KEM-1024 only (no curves)</option>
           </select>
         </div>
         <div style="flex:1;min-width:160px">
           <label for="aad">Authenticated Context (AAD)</label>
-          <input id="aad" value="classification:cnsa-2.0-cat5">
+          <input id="aad" value="context:demo-vault">
         </div>
       </div>
       <div>
         <label for="msg">Secret Plaintext</label>
-        <textarea id="msg">Zero external libraries. Zero crypto.subtle. Zero backdoorable curves. 100% freestanding WASM.</textarea>
+        <textarea id="msg">Sealed with no external libraries and no platform crypto. Check every constant yourself.</textarea>
       </div>
       <div class="row">
         <button id="btn-seal">Keygen &amp; Seal in WASM</button>
@@ -252,7 +279,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
         <button id="btn-slhdsa" class="secondary">Sign &amp; Verify SLH-DSA-256s (Hash-Only, ~1.5 s)</button>
         <button id="btn-sig-tamper" class="danger" disabled>Tamper Signature</button>
       </div>
-      <div class="out" id="sig-out">ML-DSA-87 uses fresh per-key SHAKE128 lattice matrices (no fixed trapdoor). SLH-DSA-SHAKE-256s uses ZERO polynomials and ZERO elliptic curves — pure SHAKE256 hash trees.</div>
+      <div class="out" id="sig-out">ML-DSA-87 derives a fresh public matrix per key from SHAKE128. SLH-DSA-SHAKE-256s uses no polynomials and no elliptic curves: its security rests on SHAKE256 alone, so it stands even if every lattice assumption fails.</div>
     </section>
   </div>
 
@@ -261,7 +288,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
     <div class="row">
       <button id="btn-bench">Run Benchmark + Memory Zeroization Scan</button>
     </div>
-    <div class="out" id="bench-out">Measures real in-browser freestanding WASM latency (ML-KEM-1024, Hybrid X25519, Bitsliced AES-256-GCM, ML-DSA-87, SLH-DSA verify) and scans the entire WASM linear memory after decapsulation to confirm 0 surviving secret bytes.</div>
+    <div class="out" id="bench-out">Measures real in-browser freestanding WASM latency (ML-KEM-1024, FrodoKEM-1344, the triple-hybrid vault, bitsliced AES-256-GCM, ML-DSA-87) and scans the entire WASM linear memory after decapsulation to confirm 0 surviving secret bytes.</div>
   </section>
 </div>
 
@@ -283,7 +310,14 @@ ${wrapperCode}
     ['ML-KEM-1024 128 Zetas (17^br7 mod 3329)', rig.pillars.mlkem1024NttZetas],
     ['ML-DSA-87 256 Zetas (1753^br8 mod q)', rig.pillars.mldsa87NttZetas],
     ['SLH-DSA-SHAKE-256s (Hash-Only, 0 Poly/EC)', rig.pillars.slhdsa256sHashOnly],
+    ['FrodoKEM-1344 (Plain LWE, CDF + Decode Margin)', rig.pillars.frodokem1344UnstructuredLwe],
   ];
+  const SUITE_LABELS = {
+    1: 'ML-KEM-1024 only',
+    2: 'Hybrid X25519 + ML-KEM-1024',
+    3: 'Triple hybrid X25519 + ML-KEM-1024 + FrodoKEM-1344',
+    4: 'FrodoKEM-1344 only (plain LWE)',
+  };
   document.getElementById('pillars').innerHTML = pillarRows
     .map(([label, ok]) => '<div class="pillar"><span>' + label + '</span><span class="st">' + (ok ? 'VERIFIED' : 'FAIL') + '</span></div>')
     .join('');
@@ -302,16 +336,17 @@ ${wrapperCode}
     const aad = document.getElementById('aad').value;
     const msg = document.getElementById('msg').value;
     const t0 = performance.now();
-    const kp = suite === 1 ? pqc.mlkem1024Keygen() : pqc.hybridKeygen();
+    const kp = pqc.keygen(suite);
+    const kemBytes = suiteParams(suite).ctBytes;
     const t1 = performance.now();
     const env = pqc.vaultSeal(msg, kp.publicKey, { suite, aad });
     const t2 = performance.now();
     lastVault = { suite, aad, kp, env };
     setVaultBtns(true);
     vaultOut.innerHTML =
-      '<span class="ok-txt">SEALED IN WASM</span> (' + (suite === 1 ? 'Pure ML-KEM-1024 · ZERO Elliptic Curves' : 'Hybrid X25519 + ML-KEM-1024') + ')\\n' +
+      '<span class="ok-txt">SEALED IN WASM</span> (' + SUITE_LABELS[suite] + ')\\n' +
       'KeyGen: <b>' + (t1 - t0).toFixed(2) + ' ms</b> · Seal (KEM + KMAC256 + Bitsliced AES-256-GCM + Key-Commit): <b>' + (t2 - t1).toFixed(2) + ' ms</b>\\n' +
-      'Public key: ' + kp.publicKey.length + ' B · Envelope: ' + env.length + ' B (Header 8B + KEM ' + (suite === 1 ? 1568 : 1600) + 'B + CT + GCM Tag 16B + KMAC Commit 32B)\\n' +
+      'Public key: ' + kp.publicKey.length + ' B · Envelope: ' + env.length + ' B (Header 8B + KEM ' + kemBytes + 'B + CT + GCM Tag 16B + KMAC Commit 32B)\\n' +
       'Envelope hex (first 96B): ' + bytesToHex(env.subarray(0, 96)) + '…';
   };
 
@@ -415,10 +450,22 @@ ${wrapperCode}
     bench('FIPS 204 ML-DSA-87 Sign', 10, () => pqc.mldsa87Sign(dkp.secretKey, 'benchmark payload'));
     bench('FIPS 204 ML-DSA-87 Verify', 20, () => pqc.mldsa87Verify(dkp.publicKey, 'benchmark payload', dsig));
 
+    const fkp = pqc.frodokem1344Keygen();
+    const fenc = pqc.frodokem1344Encaps(fkp.publicKey);
+    const tkp = pqc.tripleKeygen();
+    const tenv = pqc.vaultSeal('benchmark payload', tkp.publicKey, { suite: 3, aad: 'bench' });
+    bench('FrodoKEM-1344 KeyGen', 5, () => pqc.frodokem1344Keygen());
+    bench('FrodoKEM-1344 Encaps', 5, () => pqc.frodokem1344Encaps(fkp.publicKey));
+    bench('FrodoKEM-1344 Decaps', 5, () => pqc.frodokem1344Decaps(fenc.ciphertext, fkp.secretKey));
+    bench('Suite 3 triple-hybrid Seal', 5, () => pqc.vaultSeal('benchmark payload', tkp.publicKey, { suite: 3, aad: 'bench' }));
+    bench('Suite 3 triple-hybrid Open', 5, () => pqc.vaultOpen(tenv, tkp.secretKey, { suite: 3, aad: 'bench' }));
+
     // Zeroization canary: decapsulate, then scan ENTIRE WASM linear memory for shared secret
     const ss2 = pqc.mlkem1024Decaps(mct, mkp.secretKey);
-    const match = bytesToHex(ss2) === bytesToHex(mss);
-    const leakOffset = pqc.scanMemoryForSecret(ss2);
+    const fss2 = pqc.frodokem1344Decaps(fenc.ciphertext, fkp.secretKey);
+    const match = bytesToHex(ss2) === bytesToHex(mss) && bytesToHex(fss2) === bytesToHex(fenc.sharedSecret);
+    const mlkemLeak = pqc.scanMemoryForSecret(ss2);
+    const leakOffset = mlkemLeak !== -1 ? mlkemLeak : pqc.scanMemoryForSecret(fss2);
     lines.push('');
     lines.push('WASM Linear Memory Zeroization Canary: ' + (match && leakOffset === -1
       ? 'PASS — 0 secret bytes found across ' + Math.round(pqc.memoryByteLength() / 1024) + ' KB linear memory'

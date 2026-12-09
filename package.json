@@ -1,7 +1,7 @@
 {
   "name": "@agnt-gg/pqc-wasm",
-  "version": "1.0.0",
-  "description": "Zero-dependency, formally verified post-quantum cryptography in freestanding WebAssembly (FIPS 202/203/204/205 + AES-256-GCM + X25519 + APQW/APQS vaults)",
+  "version": "1.1.0",
+  "description": "Zero-dependency, formally verified post-quantum cryptography in freestanding WebAssembly (ML-KEM-1024, FrodoKEM-1344, ML-DSA-87, SLH-DSA, X25519, AES-256-GCM, hybrid and triple-hybrid vaults)",
   "author": "AGNT (https://agnt.gg)",
   "publishConfig": {
     "access": "public"
@@ -24,6 +24,7 @@
     "dist/pqc_core_simd128.wasm",
     "LICENSE",
     "README.md",
+    "CHANGELOG.md",
     "SECURITY.md"
   ],
   "keywords": [
@@ -32,6 +33,8 @@
     "ml-kem",
     "ml-dsa",
     "slh-dsa",
+    "frodokem",
+    "hybrid-kem",
     "fips-203",
     "fips-204",
     "fips-205",

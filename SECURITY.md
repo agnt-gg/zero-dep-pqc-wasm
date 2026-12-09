@@ -1,26 +1,57 @@
-# Security Policy — `pqc_core` v1.0.0
+# Security Policy: `pqc_core` v1.1.0
 
-## Supported Profiles & Assurance Boundaries
+## Audit status
 
-`pqc_core` ships two deployment profiles built from the same zero-dependency `#![no_std]` Rust codebase:
+`pqc_core` has **not** been independently audited. The verification described below is reproducible self-verification. It reduces the space in which errors can hide; it does not replace review by people who did not write the code.
 
-| Profile | Target | Recommended Scope | Hardware Side-Channel / Memory Locking |
-|---|---|---|---|
-| **Native SDK** (`pqc_core` crate / `libpqc_core.a` + `include/pqc_core.h`) | `x86_64`, `aarch64` | Server, desktop, CLI, embedded, high-throughput bulk encryption (AES-NI + PCLMULQDQ + AVX2) | Caller may lock key pages (`mlock` / `VirtualLock`); verified with Valgrind `ctgrind`, Miri, Kani CBMC, and hardware `rdtscp` `dudect`. |
-| **Freestanding WASM** (`dist/pqc_core.wasm` & `dist/pqc_core_simd128.wasm`) | Browsers, Edge, WASI | Zero-trust client-side cryptography, portable hermetic execution (`0` host imports, opaque in-WASM key slots) | WebAssembly executes under a host JIT and cannot invoke `mlock` or defend against physical power/EM side channels. Use opaque key slots (`slotKeygenVault`, `slotKeygenMldsa87`) and `SecretBytes` (`Symbol.dispose`) to minimize JS heap exposure. |
+## What each suite depends on
 
-## Verification Status
+| Suite | Key establishment | Confidentiality fails only if |
+|---|---|---|
+| 1 | ML-KEM-1024 | ML-KEM-1024 is broken |
+| 2 | X25519 + ML-KEM-1024 | both are broken |
+| 3 | X25519 + ML-KEM-1024 + FrodoKEM-1344 | all three are broken |
+| 4 | FrodoKEM-1344 | FrodoKEM-1344 is broken |
 
-`pqc_core` v1.0.0 includes:
-- 45 kernel-checked Lean 4.36.0 theorems (`0` `sorry`, `0` `native_decide`, `0` custom axioms)
-- 11 Kani 0.68.0 (CBMC 6.11.0) symbolic bit-vector proofs directly on `src/*.rs`
-- Miri undefined-behavior and pointer-aliasing verification
-- Valgrind 3.22.0 `ctgrind` taint tracking and 50,000-trial hardware `rdtscp` `dudect`
-- 286/286 official NIST ACVP & C2SP Wycheproof KATs
-- 66,003-case differential fuzzing against OpenSSL 3.0.13 and SIMD-vs-scalar cross-checks
+All suites additionally depend on Keccak (SHAKE, KMAC256) and AES-256-GCM, on the quality of the sender's randomness for that envelope, and on the secrecy of the recipient's key. The envelope format provides confidentiality, integrity, key commitment and suite binding. It does not provide forward secrecy or sender authentication; sign envelopes with ML-DSA-87, SLH-DSA-SHAKE-256s, or both if you need to know who sealed them.
 
-**External Audit Status:** Independent third-party cryptographic audit is scheduled prior to FIPS/regulated production certification. See `docs/AUDIT-READINESS.md` for the complete audit scope and verification manifest.
+Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module structure; it does not provide a non-lattice assumption.
 
-## Reporting a Vulnerability
+## Deployment profiles
 
-Please report suspected cryptographic or memory-safety vulnerabilities privately to **security@agnt.gg** (do not open public issues for unpatched findings). Include a minimal reproducer, target profile (`native` or `wasm32`), and toolchain version. We acknowledge reports within 48 hours and coordinate disclosure after a verified fix is published.
+| Profile | Target | What the platform adds or removes |
+|---|---|---|
+| **Native** (`pqc_core` crate, `libpqc_core.a` with `include/pqc_core.h`) | `x86_64`, `aarch64` | The caller may lock key pages (`mlock`, `VirtualLock`). Covered by Valgrind taint tracking, Miri, Kani and hardware-counter timing tests. |
+| **Freestanding WASM** (`dist/pqc_core.wasm`, `dist/pqc_core_simd128.wasm`) | Browsers, edge runtimes, WASI hosts | Runs under a host JIT compiler with no way to lock memory. Keep secret keys inside the module with the opaque key slots (`slotKeygenVault`, `slotKeygenMldsa87`) and wrap any that must cross into JavaScript in `SecretBytes`. |
+
+## In scope
+
+- Incorrect output for any supported algorithm, or any divergence from the official test vectors.
+- Acceptance of a modified, truncated, reordered or relabelled envelope.
+- Secret-dependent branches or memory indices outside the five documented declassification points (`grep -rn declassify_u8 src/`).
+- Secret material remaining in memory after an operation returns.
+- Memory-safety faults reachable through the C ABI with any combination of pointers and lengths.
+- Any constant that the parameter audit accepts but that differs from its specification.
+
+## Out of scope
+
+- Power analysis, electromagnetic emanation, fault injection and speculative-execution attacks.
+- Timing behaviour introduced by a WebAssembly JIT compiler.
+- Compromise of the host's entropy source.
+- Loss or theft of a recipient's secret key, and the absence of forward secrecy that follows from the design.
+
+## Verification summary (v1.1.0)
+
+- 56 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only)
+- 14 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source
+- Miri on the unit tests, including the C ABI layer
+- Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD and scalar builds
+- Paired timing tests with hardware cycle counters and in WebAssembly
+- 386 / 386 official test vectors (NIST ACVP, Wycheproof, and all 100 FrodoKEM-1344 reference vectors)
+- 68,503 differential and adversarial fuzz cases against OpenSSL and between build profiles
+
+The README states what these do and do not establish. See also [docs/OBJECTIONS.md](docs/OBJECTIONS.md) and [docs/AUDIT-READINESS.md](docs/AUDIT-READINESS.md).
+
+## Reporting a vulnerability
+
+Report suspected cryptographic or memory-safety vulnerabilities privately to **security@agnt.gg**. Please do not open a public issue for an unpatched finding. Include a minimal reproducer, the profile (`native` or `wasm32`) and the toolchain version. We acknowledge reports within 48 hours and coordinate disclosure once a verified fix is published.

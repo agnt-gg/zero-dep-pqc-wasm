@@ -4,6 +4,7 @@ Differential & Adversarial Fuzzing Harness for pqc_core.
 Compares compiled SIMD and Scalar shared libraries of pqc_core against:
   - OpenSSL 3.0.13 (via Python hashlib & cryptography.hazmat) for SHA3, SHAKE, AES-256-GCM, X25519
   - SIMD vs. Scalar bit-exact cross-checks for ML-KEM-1024, ML-DSA-87, AES-256-GCM
+  - Default-build vs. scalar-build bit-exact cross-checks for FrodoKEM-1344 (which has no SIMD path)
   - Adversarial malformed-input, bit-flip, truncation, reorder, and FFI pointer fuzzing
 """
 import ctypes
@@ -39,6 +40,10 @@ def load_lib(path: str):
     lib.wasm_hybrid_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_hybrid_keygen_internal.restype = c_i32
     lib.wasm_vault_seal.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_u8p, c_sz]; lib.wasm_vault_seal.restype = c_i32
     lib.wasm_vault_open.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz]; lib.wasm_vault_open.restype = c_i32
+    lib.wasm_frodokem1344_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_keygen_internal.restype = c_i32
+    lib.wasm_frodokem1344_encaps_internal.argtypes = [c_u8p, c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_encaps_internal.restype = c_i32
+    lib.wasm_frodokem1344_decaps.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_decaps.restype = c_i32
+    lib.wasm_triple_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_triple_keygen_internal.restype = c_i32
     return lib
 
 def main():
@@ -207,6 +212,63 @@ def main():
         assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen
         total += 2
     print(f"[PASS] APQW Hybrid Vault + Adversarial Fuzz: 10,000 / 10,000")
+
+    # 6b. FrodoKEM-1344: both build profiles must agree bit-for-bit, and a modified ciphertext
+    #     must yield the same implicit-rejection secret in both (500 cases)
+    FPK, FSK, FCT = 21520, 43088, 21696
+    fpk1, fsk1 = ctypes.create_string_buffer(FPK), ctypes.create_string_buffer(FSK)
+    fpk2, fsk2 = ctypes.create_string_buffer(FPK), ctypes.create_string_buffer(FSK)
+    fct1, fct2 = ctypes.create_string_buffer(FCT), ctypes.create_string_buffer(FCT)
+    fss1, fss2 = ctypes.create_string_buffer(32), ctypes.create_string_buffer(32)
+    fdec1, fdec2 = ctypes.create_string_buffer(32), ctypes.create_string_buffer(32)
+    for i in range(250):
+        kg = ctypes.create_string_buffer(rng.randbytes(112), 112)
+        er = ctypes.create_string_buffer(rng.randbytes(96), 96)
+        assert L_simd.wasm_frodokem1344_keygen_internal(kg, fpk1, fsk1) == 0
+        assert L_scal.wasm_frodokem1344_keygen_internal(kg, fpk2, fsk2) == 0
+        assert fpk1.raw == fpk2.raw and fsk1.raw == fsk2.raw, f"FrodoKEM KG mismatch at {i}"
+        assert L_simd.wasm_frodokem1344_encaps_internal(fpk1, er, fct1, fss1) == 0
+        assert L_scal.wasm_frodokem1344_encaps_internal(fpk2, er, fct2, fss2) == 0
+        assert fct1.raw == fct2.raw and fss1.raw == fss2.raw, f"FrodoKEM Encaps mismatch at {i}"
+        assert L_simd.wasm_frodokem1344_decaps(fct1, fsk1, fdec1) == 0
+        assert fdec1.raw == fss1.raw, f"FrodoKEM Decaps mismatch at {i}"
+
+        bad_ct = bytearray(fct1.raw); bad_ct[rng.randrange(FCT)] ^= (1 << rng.randrange(8))
+        bct_b = ctypes.create_string_buffer(bytes(bad_ct), FCT)
+        assert L_simd.wasm_frodokem1344_decaps(bct_b, fsk1, fdec1) == 0
+        assert L_scal.wasm_frodokem1344_decaps(bct_b, fsk2, fdec2) == 0
+        assert fdec1.raw == fdec2.raw and fdec1.raw != fss1.raw, f"FrodoKEM FO-reject mismatch at {i}"
+        total += 2
+    print(f"[PASS] FrodoKEM-1344 (default vs scalar build + FO-reject): 500 / 500")
+
+    # 6c. Suite 3 (triple hybrid) and Suite 4 (FrodoKEM only) vaults: roundtrip, then random
+    #     bit-flip or truncation must be rejected with the output wiped (2,000 cases)
+    tpk, tsk = ctypes.create_string_buffer(23120), ctypes.create_string_buffer(46320)
+    L_simd.wasm_triple_keygen_internal(ctypes.create_string_buffer(rng.randbytes(208), 208), tpk, tsk)
+    L_simd.wasm_frodokem1344_keygen_internal(ctypes.create_string_buffer(rng.randbytes(112), 112), fpk1, fsk1)
+    big_env = ctypes.create_string_buffer(24576)
+    for suite, pk_b, pk_len, sk_b, sk_len in ((3, tpk, 23120, tsk, 46320), (4, fpk1, FPK, fsk1, FSK)):
+        for i in range(500):
+            mlen = rng.randint(0, 512)
+            msg = rng.randbytes(mlen)
+            aad = rng.randbytes(rng.randint(0, 64))
+            mb = ctypes.create_string_buffer(msg, max(1, mlen))
+            ab = ctypes.create_string_buffer(aad, max(1, len(aad)))
+            rb = ctypes.create_string_buffer(rng.randbytes(64), 64)
+            elen = L_simd.wasm_vault_seal(suite, pk_b, pk_len, mb, mlen, ab, len(aad), rb, big_env, 24576)
+            assert elen > 0, f"suite {suite} seal failed at {i}"
+            plen = L_scal.wasm_vault_open(suite, sk_b, sk_len, big_env, elen, ab, len(aad), out, 4096)
+            assert plen == mlen and out.raw[:mlen] == msg, f"suite {suite} cross-build open mismatch at {i}"
+            bad_env = bytearray(big_env.raw[:elen])
+            if i % 3 == 0:
+                bad_env = bad_env[:rng.randrange(elen)]
+            else:
+                bad_env[rng.randrange(elen)] ^= (1 << rng.randrange(8))
+            beb = ctypes.create_string_buffer(bytes(bad_env), max(1, len(bad_env)))
+            rc = L_simd.wasm_vault_open(suite, sk_b, sk_len, beb, len(bad_env), ab, len(aad), out, mlen)
+            assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen, f"suite {suite} accepted a corrupted envelope at {i}"
+            total += 2
+    print(f"[PASS] APQW Suite 3 + Suite 4 Vaults + Adversarial Fuzz: 2,000 / 2,000")
 
     # 7. FFI null / aliasing / malformed fuzz
     buf = ctypes.create_string_buffer(b"A" * 256, 256)

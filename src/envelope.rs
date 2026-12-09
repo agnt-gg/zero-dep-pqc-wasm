@@ -1,18 +1,25 @@
-//! State-Level Authenticated Vault Envelope (100% From-Scratch, Zero External Crypto).
+//! Key-Committing Authenticated Post-Quantum Vault Envelope (`APQW` v1 & `APQS` v1 Streaming).
 //!
-//! Supports two suites:
-//! - Suite 1 (`SUITE_PURE_MLKEM1024`): Pure Post-Quantum (ZERO elliptic curves).
-//! - Suite 2 (`SUITE_HYBRID_X25519_MLKEM1024`): Rigid Curve25519 + FIPS 203 ML-KEM-1024.
+//! Supports four assumption-diverse cryptographic suites:
+//! - Suite 1 (`SUITE_PURE_MLKEM1024`): Pure structured-lattice PQ (FIPS 203 ML-KEM-1024; zero EC).
+//! - Suite 2 (`SUITE_HYBRID_X25519_MLKEM1024`): Rigid Curve25519 + ML-KEM-1024.
+//! - Suite 3 (`SUITE_TRIPLE_HYBRID`): Conservative Triple-Hybrid
+//!   (Curve25519 + ML-KEM-1024 + FrodoKEM-1344-SHAKE). Requires breaking all three
+//!   independent hard problems simultaneously (elliptic curves, structured module lattices,
+//!   and plain unstructured ring-degree-1 LWE).
+//! - Suite 4 (`SUITE_PURE_FRODOKEM1344`): Pure unstructured-LWE PQ
+//!   (ISO/BSI FrodoKEM-1344-SHAKE only; zero elliptic curves, zero polynomial rings, zero NTT).
 //!
 //! Security properties:
-//! - MAL-BIND-K-CT & BIND-K-PK KEM combiner via NIST SP 800-185 KMAC256 (binds header,
+//! - MAL-BIND-K-CT & BIND-K-PK KEM combiner via SP 800-185 KMAC256 (binds header,
 //!   all KEM ciphertexts, and all recipient public keys).
-//! - Bitsliced constant-time AES-256-GCM (zero lookup tables).
+//! - Constant-time AES-256-GCM (zero-table Boyar-Peralta bitsliced scalar + AES-NI/PCLMULQDQ).
 //! - 256-bit KMAC256 key-commitment tag (defeats invisible-salamander / multi-key attacks).
 //! - Volatile zeroization of all keys, shared secrets, and rejected plaintext buffers.
 
 use crate::aes_gcm::{aes256_gcm_decrypt, aes256_gcm_encrypt};
-use crate::ct::{copy_bytes, ct_eq, ct_zeroize};
+use crate::ct::{copy_bytes, ct_eq, ct_zeroize, declassify_u8};
+use crate::frodokem1344;
 use crate::keccak::Kmac256;
 use crate::mlkem1024;
 use crate::x25519;
@@ -20,8 +27,11 @@ use crate::x25519;
 pub const ENVELOPE_MAGIC: [u8; 4] = *b"APQW";
 pub const STREAM_MAGIC: [u8; 4] = *b"APQS";
 pub const ENVELOPE_VERSION: u8 = 1;
+
 pub const SUITE_PURE_MLKEM1024: u8 = 1;
 pub const SUITE_HYBRID_X25519_MLKEM1024: u8 = 2;
+pub const SUITE_TRIPLE_HYBRID: u8 = 3;
+pub const SUITE_PURE_FRODOKEM1344: u8 = 4;
 
 pub const HEADER_BYTES: usize = 8;
 pub const GCM_TAG_BYTES: usize = 16;
@@ -29,13 +39,33 @@ pub const COMMIT_TAG_BYTES: usize = 32;
 /// Opaque authentication failure code returned for all post-header cryptographic errors.
 pub const ERR_AUTH_FAILED: i32 = -7;
 
-pub const HYBRID_PK_BYTES: usize = 32 + mlkem1024::EK_BYTES; // 1600
-pub const HYBRID_SK_BYTES: usize = 64 + mlkem1024::DK_BYTES; // 3232
-pub const HYBRID_CT_BYTES: usize = 32 + mlkem1024::CT_BYTES; // 1600
+pub const HYBRID_PK_BYTES: usize = 32 + mlkem1024::EK_BYTES; // 1_600
+pub const HYBRID_SK_BYTES: usize = 64 + mlkem1024::DK_BYTES; // 3_232
+pub const HYBRID_CT_BYTES: usize = 32 + mlkem1024::CT_BYTES; // 1_600
+
+pub const TRIPLE_PK_BYTES: usize = HYBRID_PK_BYTES + frodokem1344::PK_BYTES; // 23_120
+pub const TRIPLE_SK_BYTES: usize = HYBRID_SK_BYTES + frodokem1344::SK_BYTES; // 46_320
+pub const TRIPLE_CT_BYTES: usize = HYBRID_CT_BYTES + frodokem1344::CT_BYTES; // 23_296
+pub const TRIPLE_SEED_BYTES: usize = 96 + frodokem1344::KEYGEN_RAND_BYTES; // 208
+
 pub const STREAM_PURE_HEADER_BYTES: usize = HEADER_BYTES + mlkem1024::CT_BYTES + COMMIT_TAG_BYTES;
 pub const STREAM_HYBRID_HEADER_BYTES: usize = HEADER_BYTES + HYBRID_CT_BYTES + COMMIT_TAG_BYTES;
+pub const STREAM_TRIPLE_HEADER_BYTES: usize = HEADER_BYTES + TRIPLE_CT_BYTES + COMMIT_TAG_BYTES;
+pub const STREAM_FRODO_HEADER_BYTES: usize = HEADER_BYTES + frodokem1344::CT_BYTES + COMMIT_TAG_BYTES;
 
-/// Generate Hybrid X25519 + ML-KEM-1024 keypair from 96 bytes of seed (`d[32] || z[32] || x_sk[32]`).
+/// Return `(pk_len, sk_len, kem_ct_len)` for a valid suite ID `1..=4`.
+#[inline]
+pub fn suite_sizes(suite: u8) -> Option<(usize, usize, usize)> {
+    match suite {
+        SUITE_PURE_MLKEM1024 => Some((mlkem1024::EK_BYTES, mlkem1024::DK_BYTES, mlkem1024::CT_BYTES)),
+        SUITE_HYBRID_X25519_MLKEM1024 => Some((HYBRID_PK_BYTES, HYBRID_SK_BYTES, HYBRID_CT_BYTES)),
+        SUITE_TRIPLE_HYBRID => Some((TRIPLE_PK_BYTES, TRIPLE_SK_BYTES, TRIPLE_CT_BYTES)),
+        SUITE_PURE_FRODOKEM1344 => Some((frodokem1344::PK_BYTES, frodokem1344::SK_BYTES, frodokem1344::CT_BYTES)),
+        _ => None,
+    }
+}
+
+/// Generate Hybrid X25519 + ML-KEM-1024 keypair from 96 bytes (`d[32] || z[32] || x_sk[32]`).
 pub fn hybrid_keygen_internal(
     seed96: &[u8; 96],
     pk_out: &mut [u8; HYBRID_PK_BYTES],
@@ -66,57 +96,322 @@ pub fn hybrid_keygen_internal(
     ct_zeroize(&mut dk);
 }
 
-fn derive_keys_pure(
-    ss_mlkem: &[u8; 32],
-    header: &[u8; HEADER_BYTES],
-    ct_mlkem: &[u8; mlkem1024::CT_BYTES],
-    ek_mlkem: &[u8; mlkem1024::EK_BYTES],
-    aes_key: &mut [u8; 32],
-    gcm_iv: &mut [u8; 12],
-    commit_key: &mut [u8; 32],
+/// Generate Conservative Triple-Hybrid keypair (X25519 + ML-KEM-1024 + FrodoKEM-1344-SHAKE)
+/// from 208 bytes (`mlkem_d[32] || mlkem_z[32] || x_sk[32] || frodo_rand[112]`).
+pub fn triple_keygen_internal(
+    seed208: &[u8; TRIPLE_SEED_BYTES],
+    pk_out: &mut [u8; TRIPLE_PK_BYTES],
+    sk_out: &mut [u8; TRIPLE_SK_BYTES],
 ) {
-    let mut kmac = Kmac256::new(ss_mlkem, b"APQW-v1-PURE-KDF");
-    kmac.update(header);
-    kmac.update(ct_mlkem);
-    kmac.update(ek_mlkem);
-    let mut raw = [0u8; 76];
-    kmac.finalize(&mut raw);
-    copy_bytes(aes_key, &raw[0..32]);
-    copy_bytes(gcm_iv, &raw[32..44]);
-    copy_bytes(commit_key, &raw[44..76]);
-    ct_zeroize(&mut raw);
+    let hyb_seed: &[u8; 96] = seed208[0..96].try_into().unwrap();
+    let frodo_seed: &[u8; frodokem1344::KEYGEN_RAND_BYTES] = seed208[96..TRIPLE_SEED_BYTES].try_into().unwrap();
+
+    let hyb_pk: &mut [u8; HYBRID_PK_BYTES] = (&mut pk_out[0..HYBRID_PK_BYTES]).try_into().unwrap();
+    let hyb_sk: &mut [u8; HYBRID_SK_BYTES] = (&mut sk_out[0..HYBRID_SK_BYTES]).try_into().unwrap();
+    hybrid_keygen_internal(hyb_seed, hyb_pk, hyb_sk);
+
+    let frodo_pk: &mut [u8; frodokem1344::PK_BYTES] =
+        (&mut pk_out[HYBRID_PK_BYTES..TRIPLE_PK_BYTES]).try_into().unwrap();
+    let frodo_sk: &mut [u8; frodokem1344::SK_BYTES] =
+        (&mut sk_out[HYBRID_SK_BYTES..TRIPLE_SK_BYTES]).try_into().unwrap();
+    frodokem1344::keygen_internal(frodo_seed, frodo_pk, frodo_sk);
 }
 
-fn derive_keys_hybrid(
-    ss_mlkem: &[u8; 32],
-    ss_x: &[u8; 32],
+/// Expand 64-byte fresh seal entropy into 160 bytes for Suites 3 & 4 via KMAC256.
+#[inline]
+fn expand_seal_rand(rand64: &[u8; 64], suite: u8, out: &mut [u8; 160]) {
+    let mut kmac = Kmac256::new(rand64, b"APQW-v1-SEAL-EXPAND");
+    kmac.update(&[suite]);
+    kmac.finalize(out);
+}
+
+/// Unified zero-copy KEM encapsulation + KMAC256 MAL-BIND-K-CT/PK key derivation for Suites 1..=4.
+/// Writes the KEM ciphertext directly into `kem_ct_out` and fills `kdf_out` (`76` B for APQW or `71` B for APQS).
+fn suite_encaps_and_kdf(
+    suite: u8,
+    is_stream: bool,
     header: &[u8; HEADER_BYTES],
-    ct_x: &[u8; 32],
-    ct_mlkem: &[u8; mlkem1024::CT_BYTES],
-    pk_x: &[u8; 32],
-    ek_mlkem: &[u8; mlkem1024::EK_BYTES],
-    aes_key: &mut [u8; 32],
-    gcm_iv: &mut [u8; 12],
-    commit_key: &mut [u8; 32],
-) {
-    let mut combined_key = [0u8; 64];
-    copy_bytes(&mut combined_key[0..32], ss_mlkem);
-    copy_bytes(&mut combined_key[32..64], ss_x);
+    pk: &[u8],
+    rand64: &[u8; 64],
+    kem_ct_out: &mut [u8],
+    kdf_out: &mut [u8],
+) -> i32 {
+    match suite {
+        SUITE_PURE_MLKEM1024 => {
+            let ek: &[u8; mlkem1024::EK_BYTES] = pk.try_into().unwrap();
+            let ct_mlkem: &mut [u8; mlkem1024::CT_BYTES] = kem_ct_out.try_into().unwrap();
+            let mut m_rand = [0u8; 32];
+            copy_bytes(&mut m_rand, &rand64[0..32]);
+            let mut ss_mlkem = [0u8; 32];
+            let ok = mlkem1024::encaps_internal(ek, &m_rand, ct_mlkem, &mut ss_mlkem);
+            ct_zeroize(&mut m_rand);
+            if !ok {
+                ct_zeroize(&mut ss_mlkem);
+                return -4;
+            }
+            let dom = if is_stream { b"APQS-v1-PURE-KDF" } else { b"APQW-v1-PURE-KDF" };
+            let mut kmac = Kmac256::new(&ss_mlkem, dom);
+            kmac.update(header);
+            kmac.update(ct_mlkem);
+            kmac.update(ek);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut ss_mlkem);
+            0
+        }
+        SUITE_HYBRID_X25519_MLKEM1024 => {
+            let pk_x: &[u8; 32] = pk[0..32].try_into().unwrap();
+            let ek: &[u8; mlkem1024::EK_BYTES] = pk[32..HYBRID_PK_BYTES].try_into().unwrap();
 
-    let mut kmac = Kmac256::new(&combined_key, b"APQW-v1-HYBRID-KDF");
-    kmac.update(header);
-    kmac.update(ct_x);
-    kmac.update(ct_mlkem);
-    kmac.update(pk_x);
-    kmac.update(ek_mlkem);
-    let mut raw = [0u8; 76];
-    kmac.finalize(&mut raw);
-    copy_bytes(aes_key, &raw[0..32]);
-    copy_bytes(gcm_iv, &raw[32..44]);
-    copy_bytes(commit_key, &raw[44..76]);
+            let mut m_rand = [0u8; 32];
+            let mut ephem_sk = [0u8; 32];
+            copy_bytes(&mut m_rand, &rand64[0..32]);
+            copy_bytes(&mut ephem_sk, &rand64[32..64]);
 
-    ct_zeroize(&mut combined_key);
-    ct_zeroize(&mut raw);
+            let ct_x = x25519::x25519_public_key(&ephem_sk);
+            let mut ss_x = x25519::x25519_scalarmult(&ephem_sk, pk_x);
+            ct_zeroize(&mut ephem_sk);
+            if x25519::x25519_is_zero(&ss_x) == 1 {
+                ct_zeroize(&mut m_rand);
+                ct_zeroize(&mut ss_x);
+                return -5;
+            }
+
+            let ct_mlkem: &mut [u8; mlkem1024::CT_BYTES] =
+                (&mut kem_ct_out[32..HYBRID_CT_BYTES]).try_into().unwrap();
+            let mut ss_mlkem = [0u8; 32];
+            let ok = mlkem1024::encaps_internal(ek, &m_rand, ct_mlkem, &mut ss_mlkem);
+            ct_zeroize(&mut m_rand);
+            if !ok {
+                ct_zeroize(&mut ss_x);
+                ct_zeroize(&mut ss_mlkem);
+                return -4;
+            }
+            copy_bytes(&mut kem_ct_out[0..32], &ct_x);
+
+            let mut combined = [0u8; 64];
+            copy_bytes(&mut combined[0..32], &ss_mlkem);
+            copy_bytes(&mut combined[32..64], &ss_x);
+            let dom = if is_stream { b"APQS-v1-HYBRID-KDF" } else { b"APQW-v1-HYBRID-KDF" };
+            let mut kmac = Kmac256::new(&combined, dom);
+            kmac.update(header);
+            kmac.update(&ct_x);
+            kmac.update(&kem_ct_out[32..HYBRID_CT_BYTES]);
+            kmac.update(pk_x);
+            kmac.update(ek);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut combined);
+            ct_zeroize(&mut ss_x);
+            ct_zeroize(&mut ss_mlkem);
+            0
+        }
+        SUITE_TRIPLE_HYBRID => {
+            let pk_x: &[u8; 32] = pk[0..32].try_into().unwrap();
+            let ek: &[u8; mlkem1024::EK_BYTES] = pk[32..HYBRID_PK_BYTES].try_into().unwrap();
+            let pk_frodo: &[u8; frodokem1344::PK_BYTES] =
+                pk[HYBRID_PK_BYTES..TRIPLE_PK_BYTES].try_into().unwrap();
+
+            let mut exp = [0u8; 160];
+            expand_seal_rand(rand64, suite, &mut exp);
+            let m_rand: &[u8; 32] = exp[0..32].try_into().unwrap();
+            let ephem_sk: &[u8; 32] = exp[32..64].try_into().unwrap();
+            let frodo_rand: &[u8; frodokem1344::ENCAPS_RAND_BYTES] = exp[64..160].try_into().unwrap();
+
+            let ct_x = x25519::x25519_public_key(ephem_sk);
+            let mut ss_x = x25519::x25519_scalarmult(ephem_sk, pk_x);
+            if x25519::x25519_is_zero(&ss_x) == 1 {
+                ct_zeroize(&mut exp);
+                ct_zeroize(&mut ss_x);
+                return -5;
+            }
+
+            let mut ss_mlkem = [0u8; 32];
+            {
+                let ct_mlkem: &mut [u8; mlkem1024::CT_BYTES] =
+                    (&mut kem_ct_out[32..HYBRID_CT_BYTES]).try_into().unwrap();
+                if !mlkem1024::encaps_internal(ek, m_rand, ct_mlkem, &mut ss_mlkem) {
+                    ct_zeroize(&mut exp);
+                    ct_zeroize(&mut ss_x);
+                    ct_zeroize(&mut ss_mlkem);
+                    return -4;
+                }
+            }
+            let mut ss_frodo = [0u8; 32];
+            {
+                let ct_frodo: &mut [u8; frodokem1344::CT_BYTES] =
+                    (&mut kem_ct_out[HYBRID_CT_BYTES..TRIPLE_CT_BYTES]).try_into().unwrap();
+                frodokem1344::encaps_internal(pk_frodo, frodo_rand, ct_frodo, &mut ss_frodo);
+            }
+            ct_zeroize(&mut exp);
+            copy_bytes(&mut kem_ct_out[0..32], &ct_x);
+
+            let mut combined = [0u8; 96];
+            copy_bytes(&mut combined[0..32], &ss_mlkem);
+            copy_bytes(&mut combined[32..64], &ss_frodo);
+            copy_bytes(&mut combined[64..96], &ss_x);
+            let dom = if is_stream { b"APQS-v1-TRIPLE-KDF" } else { b"APQW-v1-TRIPLE-KDF" };
+            let mut kmac = Kmac256::new(&combined, dom);
+            kmac.update(header);
+            kmac.update(kem_ct_out); // ct_x || ct_mlkem || ct_frodo
+            kmac.update(pk); // pk_x || ek_mlkem || pk_frodo
+            kmac.finalize(kdf_out);
+
+            ct_zeroize(&mut combined);
+            ct_zeroize(&mut ss_x);
+            ct_zeroize(&mut ss_mlkem);
+            ct_zeroize(&mut ss_frodo);
+            0
+        }
+        SUITE_PURE_FRODOKEM1344 => {
+            let pk_frodo: &[u8; frodokem1344::PK_BYTES] = pk.try_into().unwrap();
+            let ct_frodo: &mut [u8; frodokem1344::CT_BYTES] = kem_ct_out.try_into().unwrap();
+            let mut exp = [0u8; 160];
+            expand_seal_rand(rand64, suite, &mut exp);
+            let frodo_rand: &[u8; frodokem1344::ENCAPS_RAND_BYTES] = exp[64..160].try_into().unwrap();
+            let mut ss_frodo = [0u8; 32];
+            frodokem1344::encaps_internal(pk_frodo, frodo_rand, ct_frodo, &mut ss_frodo);
+            ct_zeroize(&mut exp);
+
+            let dom = if is_stream { b"APQS-v1-FRODO-KDF" } else { b"APQW-v1-FRODO-KDF" };
+            let mut kmac = Kmac256::new(&ss_frodo, dom);
+            kmac.update(header);
+            kmac.update(ct_frodo);
+            kmac.update(pk_frodo);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut ss_frodo);
+            0
+        }
+        _ => -2,
+    }
+}
+
+/// Unified zero-copy KEM decapsulation + KMAC256 MAL-BIND-K-CT/PK key derivation for Suites 1..=4.
+fn suite_decaps_and_kdf(
+    suite: u8,
+    is_stream: bool,
+    header: &[u8; HEADER_BYTES],
+    sk: &[u8],
+    kem_ct: &[u8],
+    kdf_out: &mut [u8],
+) -> i32 {
+    match suite {
+        SUITE_PURE_MLKEM1024 => {
+            let dk: &[u8; mlkem1024::DK_BYTES] = sk.try_into().unwrap();
+            let ct_mlkem: &[u8; mlkem1024::CT_BYTES] = kem_ct.try_into().unwrap();
+            let ek = &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32];
+            let mut ss_mlkem = [0u8; 32];
+            if !mlkem1024::decapsulate(ct_mlkem, dk, &mut ss_mlkem) {
+                ct_zeroize(&mut ss_mlkem);
+                return ERR_AUTH_FAILED;
+            }
+            let dom = if is_stream { b"APQS-v1-PURE-KDF" } else { b"APQW-v1-PURE-KDF" };
+            let mut kmac = Kmac256::new(&ss_mlkem, dom);
+            kmac.update(header);
+            kmac.update(ct_mlkem);
+            kmac.update(ek);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut ss_mlkem);
+            0
+        }
+        SUITE_HYBRID_X25519_MLKEM1024 => {
+            let x_sk: &[u8; 32] = sk[0..32].try_into().unwrap();
+            let pk_x = &sk[32..64];
+            let dk: &[u8; mlkem1024::DK_BYTES] = sk[64..HYBRID_SK_BYTES].try_into().unwrap();
+            let ct_x: &[u8; 32] = kem_ct[0..32].try_into().unwrap();
+            let ct_mlkem: &[u8; mlkem1024::CT_BYTES] = kem_ct[32..HYBRID_CT_BYTES].try_into().unwrap();
+            let ek = &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32];
+
+            let mut ss_x = x25519::x25519_scalarmult(x_sk, ct_x);
+            let x_zero = x25519::x25519_is_zero(&ss_x);
+            let mut ss_mlkem = [0u8; 32];
+            let ok = mlkem1024::decapsulate(ct_mlkem, dk, &mut ss_mlkem);
+            if !ok || x_zero == 1 {
+                ct_zeroize(&mut ss_x);
+                ct_zeroize(&mut ss_mlkem);
+                return ERR_AUTH_FAILED;
+            }
+
+            let mut combined = [0u8; 64];
+            copy_bytes(&mut combined[0..32], &ss_mlkem);
+            copy_bytes(&mut combined[32..64], &ss_x);
+            let dom = if is_stream { b"APQS-v1-HYBRID-KDF" } else { b"APQW-v1-HYBRID-KDF" };
+            let mut kmac = Kmac256::new(&combined, dom);
+            kmac.update(header);
+            kmac.update(ct_x);
+            kmac.update(ct_mlkem);
+            kmac.update(pk_x);
+            kmac.update(ek);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut combined);
+            ct_zeroize(&mut ss_x);
+            ct_zeroize(&mut ss_mlkem);
+            0
+        }
+        SUITE_TRIPLE_HYBRID => {
+            let x_sk: &[u8; 32] = sk[0..32].try_into().unwrap();
+            let pk_x = &sk[32..64];
+            let dk: &[u8; mlkem1024::DK_BYTES] = sk[64..HYBRID_SK_BYTES].try_into().unwrap();
+            let sk_frodo: &[u8; frodokem1344::SK_BYTES] =
+                sk[HYBRID_SK_BYTES..TRIPLE_SK_BYTES].try_into().unwrap();
+
+            let ct_x: &[u8; 32] = kem_ct[0..32].try_into().unwrap();
+            let ct_mlkem: &[u8; mlkem1024::CT_BYTES] = kem_ct[32..HYBRID_CT_BYTES].try_into().unwrap();
+            let ct_frodo: &[u8; frodokem1344::CT_BYTES] =
+                kem_ct[HYBRID_CT_BYTES..TRIPLE_CT_BYTES].try_into().unwrap();
+
+            let ek = &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32];
+            let pk_frodo = &sk_frodo[frodokem1344::SS_BYTES..frodokem1344::SS_BYTES + frodokem1344::PK_BYTES];
+
+            let mut ss_x = x25519::x25519_scalarmult(x_sk, ct_x);
+            let x_zero = x25519::x25519_is_zero(&ss_x);
+            let mut ss_mlkem = [0u8; 32];
+            let ok = mlkem1024::decapsulate(ct_mlkem, dk, &mut ss_mlkem);
+            let mut ss_frodo = [0u8; 32];
+            frodokem1344::decapsulate(ct_frodo, sk_frodo, &mut ss_frodo);
+
+            if !ok || x_zero == 1 {
+                ct_zeroize(&mut ss_x);
+                ct_zeroize(&mut ss_mlkem);
+                ct_zeroize(&mut ss_frodo);
+                return ERR_AUTH_FAILED;
+            }
+
+            let mut combined = [0u8; 96];
+            copy_bytes(&mut combined[0..32], &ss_mlkem);
+            copy_bytes(&mut combined[32..64], &ss_frodo);
+            copy_bytes(&mut combined[64..96], &ss_x);
+            let dom = if is_stream { b"APQS-v1-TRIPLE-KDF" } else { b"APQW-v1-TRIPLE-KDF" };
+            let mut kmac = Kmac256::new(&combined, dom);
+            kmac.update(header);
+            kmac.update(kem_ct);
+            kmac.update(pk_x);
+            kmac.update(ek);
+            kmac.update(pk_frodo);
+            kmac.finalize(kdf_out);
+
+            ct_zeroize(&mut combined);
+            ct_zeroize(&mut ss_x);
+            ct_zeroize(&mut ss_mlkem);
+            ct_zeroize(&mut ss_frodo);
+            0
+        }
+        SUITE_PURE_FRODOKEM1344 => {
+            let sk_frodo: &[u8; frodokem1344::SK_BYTES] = sk.try_into().unwrap();
+            let ct_frodo: &[u8; frodokem1344::CT_BYTES] = kem_ct.try_into().unwrap();
+            let pk_frodo = &sk_frodo[frodokem1344::SS_BYTES..frodokem1344::SS_BYTES + frodokem1344::PK_BYTES];
+            let mut ss_frodo = [0u8; 32];
+            frodokem1344::decapsulate(ct_frodo, sk_frodo, &mut ss_frodo);
+
+            let dom = if is_stream { b"APQS-v1-FRODO-KDF" } else { b"APQW-v1-FRODO-KDF" };
+            let mut kmac = Kmac256::new(&ss_frodo, dom);
+            kmac.update(header);
+            kmac.update(ct_frodo);
+            kmac.update(pk_frodo);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut ss_frodo);
+            0
+        }
+        _ => -3,
+    }
 }
 
 fn compute_key_commitment(
@@ -135,10 +430,7 @@ fn compute_key_commitment(
     kmac.finalize(out);
 }
 
-/// Seal a plaintext into a key-committing authenticated post-quantum envelope.
-///
-/// `rand64`: 64 fresh random bytes (`m[32]` for ML-KEM, `ephem_x_sk[32]` for hybrid X25519).
-/// Returns total written envelope bytes, or negative error code on failure.
+/// Seal a plaintext into a key-committing authenticated post-quantum envelope (Suites 1..=4).
 pub fn vault_seal(
     suite: u8,
     pk: &[u8],
@@ -147,21 +439,13 @@ pub fn vault_seal(
     rand64: &[u8; 64],
     out: &mut [u8],
 ) -> i32 {
-    let kem_ct_len = match suite {
-        SUITE_PURE_MLKEM1024 => {
-            if pk.len() != mlkem1024::EK_BYTES {
-                return -1;
-            }
-            mlkem1024::CT_BYTES
-        }
-        SUITE_HYBRID_X25519_MLKEM1024 => {
-            if pk.len() != HYBRID_PK_BYTES {
-                return -1;
-            }
-            HYBRID_CT_BYTES
-        }
-        _ => return -2,
+    let (expected_pk, _, kem_ct_len) = match suite_sizes(suite) {
+        Some(s) => s,
+        None => return -2,
     };
+    if pk.len() != expected_pk {
+        return -1;
+    }
 
     let total_len = HEADER_BYTES + kem_ct_len + plaintext.len() + GCM_TAG_BYTES + COMMIT_TAG_BYTES;
     if out.len() < total_len {
@@ -180,98 +464,44 @@ pub fn vault_seal(
     ];
     copy_bytes(&mut out[0..HEADER_BYTES], &header);
 
-    let mut m_rand = [0u8; 32];
-    copy_bytes(&mut m_rand, &rand64[0..32]);
+    let mut raw = [0u8; 76]; // 32 aes_key || 12 gcm_iv || 32 commit_key
+    let rc = suite_encaps_and_kdf(
+        suite,
+        false,
+        &header,
+        pk,
+        rand64,
+        &mut out[HEADER_BYTES..HEADER_BYTES + kem_ct_len],
+        &mut raw,
+    );
+    if rc != 0 {
+        ct_zeroize(&mut raw);
+        return rc;
+    }
 
     let mut aes_key = [0u8; 32];
     let mut gcm_iv = [0u8; 12];
     let mut commit_key = [0u8; 32];
+    copy_bytes(&mut aes_key, &raw[0..32]);
+    copy_bytes(&mut gcm_iv, &raw[32..44]);
+    copy_bytes(&mut commit_key, &raw[44..76]);
+    ct_zeroize(&mut raw);
 
-    let mut kem_ct_buf = [0u8; HYBRID_CT_BYTES];
+    let ct_off = HEADER_BYTES + kem_ct_len;
+    let tag_off = ct_off + plaintext.len();
+    let commit_off = tag_off + GCM_TAG_BYTES;
 
-    if suite == SUITE_PURE_MLKEM1024 {
-        let mut ek = [0u8; mlkem1024::EK_BYTES];
-        copy_bytes(&mut ek, pk);
-        let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-        let mut ss_mlkem = [0u8; 32];
-        if !mlkem1024::encaps_internal(&ek, &m_rand, &mut ct_mlkem, &mut ss_mlkem) {
-            ct_zeroize(&mut m_rand);
-            return -4;
-        }
-        copy_bytes(&mut kem_ct_buf[0..mlkem1024::CT_BYTES], &ct_mlkem);
-        derive_keys_pure(
-            &ss_mlkem,
-            &header,
-            &ct_mlkem,
-            &ek,
-            &mut aes_key,
-            &mut gcm_iv,
-            &mut commit_key,
-        );
-        ct_zeroize(&mut ss_mlkem);
-    } else {
-        let mut pk_x = [0u8; 32];
-        let mut ek = [0u8; mlkem1024::EK_BYTES];
-        copy_bytes(&mut pk_x, &pk[0..32]);
-        copy_bytes(&mut ek, &pk[32..HYBRID_PK_BYTES]);
-
-        let mut ephem_sk = [0u8; 32];
-        copy_bytes(&mut ephem_sk, &rand64[32..64]);
-        let ct_x = x25519::x25519_public_key(&ephem_sk);
-        let mut ss_x = x25519::x25519_scalarmult(&ephem_sk, &pk_x);
-        ct_zeroize(&mut ephem_sk);
-
-        if x25519::x25519_is_zero(&ss_x) == 1 {
-            ct_zeroize(&mut m_rand);
-            ct_zeroize(&mut ss_x);
-            return -5;
-        }
-
-        let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-        let mut ss_mlkem = [0u8; 32];
-        if !mlkem1024::encaps_internal(&ek, &m_rand, &mut ct_mlkem, &mut ss_mlkem) {
-            ct_zeroize(&mut m_rand);
-            ct_zeroize(&mut ss_x);
-            return -4;
-        }
-        copy_bytes(&mut kem_ct_buf[0..32], &ct_x);
-        copy_bytes(&mut kem_ct_buf[32..HYBRID_CT_BYTES], &ct_mlkem);
-        derive_keys_hybrid(
-            &ss_mlkem,
-            &ss_x,
-            &header,
-            &ct_x,
-            &ct_mlkem,
-            &pk_x,
-            &ek,
-            &mut aes_key,
-            &mut gcm_iv,
-            &mut commit_key,
-        );
-        ct_zeroize(&mut ss_x);
-        ct_zeroize(&mut ss_mlkem);
-    }
-    ct_zeroize(&mut m_rand);
-
-    copy_bytes(&mut out[HEADER_BYTES..HEADER_BYTES + kem_ct_len], &kem_ct_buf[0..kem_ct_len]);
-
-    // Bind header || kem_ct || caller_aad into AES-256-GCM AAD via fixed KMAC256 digest
-    // (avoids allocating a dynamic AAD buffer while cryptographically binding arbitrary-length AAD!)
     let mut gcm_aad = [0u8; 64];
     {
         let mut sp = crate::keccak::Sponge::shake256();
         sp.absorb(b"APQW-v1-AAD");
         sp.absorb(&header);
-        sp.absorb(&kem_ct_buf[0..kem_ct_len]);
+        sp.absorb(&out[HEADER_BYTES..ct_off]);
         sp.absorb(&(aad.len() as u64).to_le_bytes());
         sp.absorb(aad);
         sp.finalize(0x1F);
         sp.squeeze(&mut gcm_aad);
     }
-
-    let ct_off = HEADER_BYTES + kem_ct_len;
-    let tag_off = ct_off + plaintext.len();
-    let commit_off = tag_off + GCM_TAG_BYTES;
 
     let mut gcm_tag = [0u8; GCM_TAG_BYTES];
     let ok = aes256_gcm_encrypt(
@@ -288,7 +518,7 @@ pub fn vault_seal(
     compute_key_commitment(
         &commit_key,
         &header,
-        &kem_ct_buf[0..kem_ct_len],
+        &out[HEADER_BYTES..ct_off],
         &gcm_tag,
         aad,
         &mut commit_tag,
@@ -302,9 +532,9 @@ pub fn vault_seal(
     if ok { total_len as i32 } else { -6 }
 }
 
-/// Open and authenticate a post-quantum envelope.
+/// Open and authenticate a post-quantum envelope (Suites 1..=4).
 /// Verifies both the 256-bit KMAC256 key-commitment tag and the 128-bit AES-256-GCM tag
-/// in constant time; wipes `out` on any error.
+/// in constant time. On any error the whole of `out` is wiped, not just the plaintext prefix.
 pub fn vault_open(
     expected_suite: u8,
     sk: &[u8],
@@ -325,26 +555,17 @@ pub fn vault_open(
         return -3;
     }
 
-    let kem_ct_len = match expected_suite {
-        SUITE_PURE_MLKEM1024 => {
-            if sk.len() != mlkem1024::DK_BYTES {
-                ct_zeroize(out);
-                return -4;
-            }
-            mlkem1024::CT_BYTES
-        }
-        SUITE_HYBRID_X25519_MLKEM1024 => {
-            if sk.len() != HYBRID_SK_BYTES {
-                ct_zeroize(out);
-                return -4;
-            }
-            HYBRID_CT_BYTES
-        }
-        _ => {
+    let (_, expected_sk, kem_ct_len) = match suite_sizes(expected_suite) {
+        Some(s) => s,
+        None => {
             ct_zeroize(out);
             return -3;
         }
     };
+    if sk.len() != expected_sk {
+        ct_zeroize(out);
+        return -4;
+    }
 
     let min_len = HEADER_BYTES + kem_ct_len + GCM_TAG_BYTES + COMMIT_TAG_BYTES;
     if envelope.len() < min_len {
@@ -372,86 +593,26 @@ pub fn vault_open(
         &envelope[envelope.len() - COMMIT_TAG_BYTES..envelope.len()],
     );
 
+    let mut raw = [0u8; 76];
+    let rc = suite_decaps_and_kdf(expected_suite, false, &header, sk, kem_ct, &mut raw);
+    if rc != 0 {
+        ct_zeroize(&mut raw);
+        ct_zeroize(out);
+        return ERR_AUTH_FAILED;
+    }
+
     let mut aes_key = [0u8; 32];
     let mut gcm_iv = [0u8; 12];
     let mut commit_key = [0u8; 32];
-
-    if expected_suite == SUITE_PURE_MLKEM1024 {
-        let mut dk = [0u8; mlkem1024::DK_BYTES];
-        let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-        copy_bytes(&mut dk, sk);
-        copy_bytes(&mut ct_mlkem, kem_ct);
-        let mut ek = [0u8; mlkem1024::EK_BYTES];
-        copy_bytes(&mut ek, &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32]);
-
-        let mut ss_mlkem = [0u8; 32];
-        let ok = mlkem1024::decapsulate(&ct_mlkem, &dk, &mut ss_mlkem);
-        ct_zeroize(&mut dk);
-        if !ok {
-            ct_zeroize(&mut ss_mlkem);
-            ct_zeroize(out);
-            return ERR_AUTH_FAILED;
-        }
-        derive_keys_pure(
-            &ss_mlkem,
-            &header,
-            &ct_mlkem,
-            &ek,
-            &mut aes_key,
-            &mut gcm_iv,
-            &mut commit_key,
-        );
-        ct_zeroize(&mut ss_mlkem);
-    } else {
-        let mut x_sk = [0u8; 32];
-        let mut pk_x = [0u8; 32];
-        let mut dk = [0u8; mlkem1024::DK_BYTES];
-        copy_bytes(&mut x_sk, &sk[0..32]);
-        copy_bytes(&mut pk_x, &sk[32..64]);
-        copy_bytes(&mut dk, &sk[64..HYBRID_SK_BYTES]);
-
-        let mut ct_x = [0u8; 32];
-        let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-        copy_bytes(&mut ct_x, &kem_ct[0..32]);
-        copy_bytes(&mut ct_mlkem, &kem_ct[32..HYBRID_CT_BYTES]);
-
-        let mut ek = [0u8; mlkem1024::EK_BYTES];
-        copy_bytes(&mut ek, &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32]);
-
-        let mut ss_x = x25519::x25519_scalarmult(&x_sk, &ct_x);
-        ct_zeroize(&mut x_sk);
-        let x_zero = x25519::x25519_is_zero(&ss_x);
-
-        let mut ss_mlkem = [0u8; 32];
-        let ok = mlkem1024::decapsulate(&ct_mlkem, &dk, &mut ss_mlkem);
-        ct_zeroize(&mut dk);
-        if !ok || x_zero == 1 {
-            ct_zeroize(&mut ss_x);
-            ct_zeroize(&mut ss_mlkem);
-            ct_zeroize(out);
-            return ERR_AUTH_FAILED;
-        }
-
-        derive_keys_hybrid(
-            &ss_mlkem,
-            &ss_x,
-            &header,
-            &ct_x,
-            &ct_mlkem,
-            &pk_x,
-            &ek,
-            &mut aes_key,
-            &mut gcm_iv,
-            &mut commit_key,
-        );
-        ct_zeroize(&mut ss_x);
-        ct_zeroize(&mut ss_mlkem);
-    }
+    copy_bytes(&mut aes_key, &raw[0..32]);
+    copy_bytes(&mut gcm_iv, &raw[32..44]);
+    copy_bytes(&mut commit_key, &raw[44..76]);
+    ct_zeroize(&mut raw);
 
     // Verify 256-bit KMAC256 key-commitment tag first (constant-time)
     let mut expected_commit = [0u8; COMMIT_TAG_BYTES];
     compute_key_commitment(&commit_key, &header, kem_ct, &gcm_tag, aad, &mut expected_commit);
-    let commit_ok = ct_eq(&expected_commit, &got_commit);
+    let commit_ok = declassify_u8(ct_eq(&expected_commit, &got_commit));
     ct_zeroize(&mut expected_commit);
     ct_zeroize(&mut commit_key);
 
@@ -479,46 +640,35 @@ pub fn vault_open(
     ct_zeroize(&mut gcm_iv);
 
     if !dec_ok {
-        ct_zeroize(&mut out[0..pt_len]);
+        ct_zeroize(out);
         return ERR_AUTH_FAILED;
     }
     pt_len as i32
 }
 
 // ---------------------------------------------------------------------------
-// APQS v1: Chunked STREAM Authenticated Encryption (Arbitrary Payload Sizes)
+// APQS v1 — Chunked Streaming Authenticated Encryption (STREAM Construction)
 // ---------------------------------------------------------------------------
-//
-// Wire header:  "APQS" (4) || ver=1 (1) || suite (1) || 0x00,0x00 (2)
-//               || kem_ct (1568 or 1600) || header_commit_tag (32)
-// Per-chunk:    ciphertext[chunk_len] || gcm_tag[16]
-// Nonce(i,fin): nonce_prefix[7] || (i as u32).to_be_bytes()[4] || (if fin { 1 } else { 0 })[1]
-// Max chunks:   u32::MAX (prevents counter wrap; forbids reuse after final chunk).
 
+/// Stateful chunked AEAD stream cipher (`APQS` v1, Suites 1..=4).
 pub struct StreamCipher {
+    active: bool,
+    finished: bool,
     aes_key: [u8; 32],
     nonce_prefix: [u8; 7],
     stream_aad_hash: [u8; 32],
     counter: u32,
-    finished: bool,
-    active: bool,
-}
-
-impl Drop for StreamCipher {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
 }
 
 impl StreamCipher {
     pub const fn new_inactive() -> Self {
         Self {
+            active: false,
+            finished: false,
             aes_key: [0u8; 32],
             nonce_prefix: [0u8; 7],
             stream_aad_hash: [0u8; 32],
             counter: 0,
-            finished: false,
-            active: false,
         }
     }
 
@@ -527,30 +677,37 @@ impl StreamCipher {
         ct_zeroize(&mut self.nonce_prefix);
         ct_zeroize(&mut self.stream_aad_hash);
         self.counter = 0;
-        self.finished = false;
         self.active = false;
+        self.finished = false;
     }
 
+    #[inline]
     fn chunk_nonce(&self, is_final: bool) -> [u8; 12] {
         let mut iv = [0u8; 12];
         copy_bytes(&mut iv[0..7], &self.nonce_prefix);
         let ctr = self.counter.to_be_bytes();
-        copy_bytes(&mut iv[7..11], &ctr);
+        iv[7] = ctr[0];
+        iv[8] = ctr[1];
+        iv[9] = ctr[2];
+        iv[10] = ctr[3];
         iv[11] = if is_final { 1 } else { 0 };
         iv
     }
 
+    #[inline]
     fn chunk_aad(&self, is_final: bool) -> [u8; 37] {
         let mut aad = [0u8; 37];
         copy_bytes(&mut aad[0..32], &self.stream_aad_hash);
         let ctr = self.counter.to_be_bytes();
-        copy_bytes(&mut aad[32..36], &ctr);
+        aad[32] = ctr[0];
+        aad[33] = ctr[1];
+        aad[34] = ctr[2];
+        aad[35] = ctr[3];
         aad[36] = if is_final { 1 } else { 0 };
         aad
     }
 
-    /// Initialize a streaming encryption session and emit the APQS v1 header into `hdr_out`.
-    /// Returns header byte length on success or negative error code on failure.
+    /// Initialize a streaming encryption session (Suites 1..=4) and emit the `APQS` v1 header.
     pub fn init_seal(
         &mut self,
         suite: u8,
@@ -560,21 +717,14 @@ impl StreamCipher {
         hdr_out: &mut [u8],
     ) -> i32 {
         self.zeroize();
-        let (kem_ct_len, hdr_len) = match suite {
-            SUITE_PURE_MLKEM1024 => {
-                if pk.len() != mlkem1024::EK_BYTES {
-                    return -2;
-                }
-                (mlkem1024::CT_BYTES, STREAM_PURE_HEADER_BYTES)
-            }
-            SUITE_HYBRID_X25519_MLKEM1024 => {
-                if pk.len() != HYBRID_PK_BYTES {
-                    return -2;
-                }
-                (HYBRID_CT_BYTES, STREAM_HYBRID_HEADER_BYTES)
-            }
-            _ => return -1,
+        let (expected_pk, _, kem_ct_len) = match suite_sizes(suite) {
+            Some(s) => s,
+            None => return -1,
         };
+        if pk.len() != expected_pk {
+            return -2;
+        }
+        let hdr_len = HEADER_BYTES + kem_ct_len + COMMIT_TAG_BYTES;
         if hdr_out.len() < hdr_len {
             return -3;
         }
@@ -582,85 +732,35 @@ impl StreamCipher {
             STREAM_MAGIC[0], STREAM_MAGIC[1], STREAM_MAGIC[2], STREAM_MAGIC[3],
             ENVELOPE_VERSION, suite, 0, 0,
         ];
+        copy_bytes(&mut hdr_out[0..HEADER_BYTES], &header);
 
-        let mut kem_ct = [0u8; HYBRID_CT_BYTES];
-        let mut commit_key = [0u8; 32];
         let mut raw = [0u8; 71]; // 32 aes_key || 7 nonce_prefix || 32 commit_key
-        let mut m_rand = [0u8; 32];
-        copy_bytes(&mut m_rand, &rand64[0..32]);
-
-        if suite == SUITE_PURE_MLKEM1024 {
-            let mut ek = [0u8; mlkem1024::EK_BYTES];
-            copy_bytes(&mut ek, pk);
-            let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-            let mut ss_mlkem = [0u8; 32];
-            let ok = mlkem1024::encaps_internal(&ek, &m_rand, &mut ct_mlkem, &mut ss_mlkem);
-            ct_zeroize(&mut m_rand);
-            if !ok {
-                ct_zeroize(&mut ss_mlkem);
-                return -4;
-            }
-            copy_bytes(&mut kem_ct[0..mlkem1024::CT_BYTES], &ct_mlkem);
-            let mut kmac = Kmac256::new(&ss_mlkem, b"APQS-v1-PURE-KDF");
-            kmac.update(&header);
-            kmac.update(&ct_mlkem);
-            kmac.update(&ek);
-            kmac.finalize(&mut raw);
-            ct_zeroize(&mut ss_mlkem);
-        } else {
-            let mut pk_x = [0u8; 32];
-            let mut ek = [0u8; mlkem1024::EK_BYTES];
-            copy_bytes(&mut pk_x, &pk[0..32]);
-            copy_bytes(&mut ek, &pk[32..HYBRID_PK_BYTES]);
-
-            let mut ephem_sk = [0u8; 32];
-            copy_bytes(&mut ephem_sk, &rand64[32..64]);
-            let ct_x = x25519::x25519_public_key(&ephem_sk);
-            let mut ss_x = x25519::x25519_scalarmult(&ephem_sk, &pk_x);
-            ct_zeroize(&mut ephem_sk);
-            if x25519::x25519_is_zero(&ss_x) == 1 {
-                ct_zeroize(&mut m_rand);
-                ct_zeroize(&mut ss_x);
-                return -5;
-            }
-            let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-            let mut ss_mlkem = [0u8; 32];
-            let ok = mlkem1024::encaps_internal(&ek, &m_rand, &mut ct_mlkem, &mut ss_mlkem);
-            ct_zeroize(&mut m_rand);
-            if !ok {
-                ct_zeroize(&mut ss_x);
-                ct_zeroize(&mut ss_mlkem);
-                return -4;
-            }
-            copy_bytes(&mut kem_ct[0..32], &ct_x);
-            copy_bytes(&mut kem_ct[32..HYBRID_CT_BYTES], &ct_mlkem);
-
-            let mut combined = [0u8; 64];
-            copy_bytes(&mut combined[0..32], &ss_mlkem);
-            copy_bytes(&mut combined[32..64], &ss_x);
-            let mut kmac = Kmac256::new(&combined, b"APQS-v1-HYBRID-KDF");
-            kmac.update(&header);
-            kmac.update(&ct_x);
-            kmac.update(&ct_mlkem);
-            kmac.update(&pk_x);
-            kmac.update(&ek);
-            kmac.finalize(&mut raw);
-            ct_zeroize(&mut combined);
-            ct_zeroize(&mut ss_x);
-            ct_zeroize(&mut ss_mlkem);
+        let rc = suite_encaps_and_kdf(
+            suite,
+            true,
+            &header,
+            pk,
+            rand64,
+            &mut hdr_out[HEADER_BYTES..HEADER_BYTES + kem_ct_len],
+            &mut raw,
+        );
+        if rc != 0 {
+            ct_zeroize(&mut raw);
+            return rc;
         }
 
+        let mut commit_key = [0u8; 32];
         copy_bytes(&mut self.aes_key, &raw[0..32]);
         copy_bytes(&mut self.nonce_prefix, &raw[32..39]);
         copy_bytes(&mut commit_key, &raw[39..71]);
         ct_zeroize(&mut raw);
 
-        // Compute stream AAD hash + header key-commitment tag
+        let kem_ct = &hdr_out[HEADER_BYTES..HEADER_BYTES + kem_ct_len];
         {
             let mut sp = crate::keccak::Sponge::shake256();
             sp.absorb(b"APQS-v1-AAD");
             sp.absorb(&header);
-            sp.absorb(&kem_ct[0..kem_ct_len]);
+            sp.absorb(kem_ct);
             sp.absorb(&(aad.len() as u64).to_le_bytes());
             sp.absorb(aad);
             sp.finalize(0x1F);
@@ -670,153 +770,84 @@ impl StreamCipher {
         {
             let mut kmac = Kmac256::new(&commit_key, b"APQS-v1-KEY-COMMIT");
             kmac.update(&header);
-            kmac.update(&kem_ct[0..kem_ct_len]);
+            kmac.update(kem_ct);
             kmac.update(&self.stream_aad_hash);
             kmac.finalize(&mut commit_tag);
         }
         ct_zeroize(&mut commit_key);
 
-        copy_bytes(&mut hdr_out[0..HEADER_BYTES], &header);
-        copy_bytes(&mut hdr_out[HEADER_BYTES..HEADER_BYTES + kem_ct_len], &kem_ct[0..kem_ct_len]);
-        copy_bytes(
-            &mut hdr_out[HEADER_BYTES + kem_ct_len..hdr_len],
-            &commit_tag,
-        );
-
+        copy_bytes(&mut hdr_out[HEADER_BYTES + kem_ct_len..hdr_len], &commit_tag);
         self.counter = 0;
         self.finished = false;
         self.active = true;
         hdr_len as i32
     }
 
-    /// Seal one chunk into `out` (`pt.len() + 16` bytes: ciphertext || 16-byte GCM tag).
+    /// Encrypt one chunk (`out.len() >= pt.len() + 16`).
     pub fn seal_chunk(&mut self, pt: &[u8], is_final: bool, out: &mut [u8]) -> i32 {
         if !self.active || self.finished {
-            return -1;
+            return ERR_AUTH_FAILED;
         }
-        if out.len() < pt.len() + GCM_TAG_BYTES {
-            return -2;
+        let needed = match pt.len().checked_add(GCM_TAG_BYTES) {
+            Some(n) => n,
+            None => return -6,
+        };
+        if out.len() < needed {
+            return -6;
         }
         if !is_final && self.counter == u32::MAX {
             self.zeroize();
-            return -3;
+            return ERR_AUTH_FAILED;
         }
         let iv = self.chunk_nonce(is_final);
         let aad = self.chunk_aad(is_final);
         let mut tag = [0u8; GCM_TAG_BYTES];
         let ok = aes256_gcm_encrypt(&self.aes_key, &iv, &aad, pt, &mut out[0..pt.len()], &mut tag);
         if !ok {
+            ct_zeroize(&mut out[0..needed]);
             self.zeroize();
-            return -4;
+            return ERR_AUTH_FAILED;
         }
-        copy_bytes(&mut out[pt.len()..pt.len() + GCM_TAG_BYTES], &tag);
+        copy_bytes(&mut out[pt.len()..needed], &tag);
         if is_final {
             self.zeroize();
         } else {
             self.counter += 1;
         }
-        (pt.len() + GCM_TAG_BYTES) as i32
+        needed as i32
     }
 
-    /// Initialize a streaming decryption session from an APQS v1 header.
-    /// Returns 0 on success or negative error code on failure.
-    pub fn init_open(
-        &mut self,
-        expected_suite: u8,
-        sk: &[u8],
-        hdr: &[u8],
-        aad: &[u8],
-    ) -> i32 {
+    /// Initialize a streaming decryption session (Suites 1..=4) and verify header commitment.
+    pub fn init_open(&mut self, expected_suite: u8, sk: &[u8], hdr: &[u8], aad: &[u8]) -> i32 {
         self.zeroize();
-        let (kem_ct_len, expected_hdr_len) = match expected_suite {
-            SUITE_PURE_MLKEM1024 => {
-                if sk.len() != mlkem1024::DK_BYTES {
-                    return -4;
-                }
-                (mlkem1024::CT_BYTES, STREAM_PURE_HEADER_BYTES)
-            }
-            SUITE_HYBRID_X25519_MLKEM1024 => {
-                if sk.len() != HYBRID_SK_BYTES {
-                    return -4;
-                }
-                (HYBRID_CT_BYTES, STREAM_HYBRID_HEADER_BYTES)
-            }
-            _ => return -3,
+        let (_, expected_sk, kem_ct_len) = match suite_sizes(expected_suite) {
+            Some(s) => s,
+            None => return -1,
         };
-        if hdr.len() != expected_hdr_len {
-            return -5;
+        let hdr_len = HEADER_BYTES + kem_ct_len + COMMIT_TAG_BYTES;
+        if hdr.len() != hdr_len {
+            return -2;
         }
         if ct_eq(&hdr[0..4], &STREAM_MAGIC) != 1 {
-            return -2;
+            return -3;
         }
         if hdr[4] != ENVELOPE_VERSION || hdr[5] != expected_suite || hdr[6] != 0 || hdr[7] != 0 {
             return -3;
+        }
+        if sk.len() != expected_sk {
+            return -4;
         }
 
         let mut header = [0u8; HEADER_BYTES];
         copy_bytes(&mut header, &hdr[0..HEADER_BYTES]);
         let kem_ct = &hdr[HEADER_BYTES..HEADER_BYTES + kem_ct_len];
-        let got_commit = &hdr[HEADER_BYTES + kem_ct_len..expected_hdr_len];
+        let got_commit = &hdr[HEADER_BYTES + kem_ct_len..hdr_len];
 
         let mut raw = [0u8; 71];
-        if expected_suite == SUITE_PURE_MLKEM1024 {
-            let mut dk = [0u8; mlkem1024::DK_BYTES];
-            let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-            copy_bytes(&mut dk, sk);
-            copy_bytes(&mut ct_mlkem, kem_ct);
-            let mut ek = [0u8; mlkem1024::EK_BYTES];
-            copy_bytes(&mut ek, &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32]);
-            let mut ss_mlkem = [0u8; 32];
-            let ok = mlkem1024::decapsulate(&ct_mlkem, &dk, &mut ss_mlkem);
-            ct_zeroize(&mut dk);
-            if !ok {
-                ct_zeroize(&mut ss_mlkem);
-                return ERR_AUTH_FAILED;
-            }
-            let mut kmac = Kmac256::new(&ss_mlkem, b"APQS-v1-PURE-KDF");
-            kmac.update(&header);
-            kmac.update(&ct_mlkem);
-            kmac.update(&ek);
-            kmac.finalize(&mut raw);
-            ct_zeroize(&mut ss_mlkem);
-        } else {
-            let mut x_sk = [0u8; 32];
-            let mut pk_x = [0u8; 32];
-            let mut dk = [0u8; mlkem1024::DK_BYTES];
-            copy_bytes(&mut x_sk, &sk[0..32]);
-            copy_bytes(&mut pk_x, &sk[32..64]);
-            copy_bytes(&mut dk, &sk[64..HYBRID_SK_BYTES]);
-            let mut ct_x = [0u8; 32];
-            let mut ct_mlkem = [0u8; mlkem1024::CT_BYTES];
-            copy_bytes(&mut ct_x, &kem_ct[0..32]);
-            copy_bytes(&mut ct_mlkem, &kem_ct[32..HYBRID_CT_BYTES]);
-            let mut ek = [0u8; mlkem1024::EK_BYTES];
-            copy_bytes(&mut ek, &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32]);
-
-            let mut ss_x = x25519::x25519_scalarmult(&x_sk, &ct_x);
-            ct_zeroize(&mut x_sk);
-            let x_zero = x25519::x25519_is_zero(&ss_x);
-            let mut ss_mlkem = [0u8; 32];
-            let ok = mlkem1024::decapsulate(&ct_mlkem, &dk, &mut ss_mlkem);
-            ct_zeroize(&mut dk);
-            if !ok || x_zero == 1 {
-                ct_zeroize(&mut ss_x);
-                ct_zeroize(&mut ss_mlkem);
-                return ERR_AUTH_FAILED;
-            }
-            let mut combined = [0u8; 64];
-            copy_bytes(&mut combined[0..32], &ss_mlkem);
-            copy_bytes(&mut combined[32..64], &ss_x);
-            let mut kmac = Kmac256::new(&combined, b"APQS-v1-HYBRID-KDF");
-            kmac.update(&header);
-            kmac.update(&ct_x);
-            kmac.update(&ct_mlkem);
-            kmac.update(&pk_x);
-            kmac.update(&ek);
-            kmac.finalize(&mut raw);
-            ct_zeroize(&mut combined);
-            ct_zeroize(&mut ss_x);
-            ct_zeroize(&mut ss_mlkem);
+        let rc = suite_decaps_and_kdf(expected_suite, true, &header, sk, kem_ct, &mut raw);
+        if rc != 0 {
+            ct_zeroize(&mut raw);
+            return ERR_AUTH_FAILED;
         }
 
         let mut commit_key = [0u8; 32];
@@ -844,7 +875,7 @@ impl StreamCipher {
             kmac.finalize(&mut expected_commit);
         }
         ct_zeroize(&mut commit_key);
-        let commit_ok = ct_eq(&expected_commit, got_commit);
+        let commit_ok = declassify_u8(ct_eq(&expected_commit, got_commit));
         ct_zeroize(&mut expected_commit);
 
         if commit_ok != 1 {
@@ -858,7 +889,6 @@ impl StreamCipher {
     }
 
     /// Authenticate and decrypt one chunk (`ct_and_tag.len() >= 16`).
-    /// On authentication failure, zeroizes `out` AND destroys stream state.
     pub fn open_chunk(&mut self, ct_and_tag: &[u8], is_final: bool, out: &mut [u8]) -> i32 {
         if !self.active || self.finished {
             ct_zeroize(out);
@@ -892,7 +922,7 @@ impl StreamCipher {
             &mut out[0..pt_len],
         );
         if !ok {
-            ct_zeroize(&mut out[0..pt_len]);
+            ct_zeroize(out);
             self.zeroize();
             return ERR_AUTH_FAILED;
         }

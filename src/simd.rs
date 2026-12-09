@@ -363,7 +363,7 @@ pub mod x86 {
         let s = ghash_compute_clmul(h_rev, aad, ct);
         let mut expected = [0u8; 16];
         _mm_storeu_si128(expected.as_mut_ptr() as *mut __m128i, _mm_xor_si128(s, e_j0));
-        let ok = ct_eq(&expected, tag);
+        let ok = crate::ct::declassify_u8(ct_eq(&expected, tag));
         ct_zeroize(&mut expected);
 
         if ok != 1 {

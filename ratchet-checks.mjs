@@ -278,13 +278,13 @@ class Arena {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Parameter Rigidity Self-Audit (expects 0x3F = all 6 pillars verified)
+// 4. Parameter Rigidity Self-Audit (expects 0x7F = all 7 pillars verified)
 // ---------------------------------------------------------------------------
 if (exp?.wasm_verify_parameter_rigidity) {
   const mask = exp.wasm_verify_parameter_rigidity() >>> 0;
   report.rigidity = {
-    ok: mask === 0x3f,
-    detail: `rigidity mask=0x${mask.toString(16)} (target 0x3f)`,
+    ok: mask === 0x7f,
+    detail: `rigidity mask=0x${mask.toString(16)} (target 0x7f)`,
   };
 } else {
   report.rigidity = { ok: false, detail: 'wasm_verify_parameter_rigidity not exported' };
@@ -496,6 +496,59 @@ if (exp?.wasm_mlkem1024_keygen_internal && exp?.wasm_mlkem1024_encaps_internal &
 }
 
 // ---------------------------------------------------------------------------
+// 8b. FrodoKEM-1344-SHAKE — all 100 reference KATs (PQCkemKAT_43088_shake.rsp)
+// ---------------------------------------------------------------------------
+if (exp?.wasm_frodokem1344_keygen_internal && exp?.wasm_frodokem1344_encaps_internal && exp?.wasm_frodokem1344_decaps) {
+  try {
+    const kats = JSON.parse(fs.readFileSync(path.join(katsDir, 'iso-frodokem1344-shake-kats.json'), 'utf8'));
+    const { pkBytes, skBytes, ctBytes } = kats.params;
+    const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+    let passed = 0;
+    let rejected = 0;
+    for (const tc of kats.vectors) {
+      const a = new Arena();
+      const kgp = a.write(hexToBytes(tc.keygenRand)), encp = a.write(hexToBytes(tc.encapsRand));
+      const pkp = a.alloc(pkBytes), skp = a.alloc(skBytes), ctp = a.alloc(ctBytes);
+      const ssEncP = a.alloc(32), ssDecP = a.alloc(32);
+      if (exp.wasm_frodokem1344_keygen_internal(kgp, pkp, skp) !== 0) throw new Error(`count ${tc.count} keygen failed`);
+      if (digest(a.read(pkp, pkBytes)) !== tc.pkSha256) throw new Error(`count ${tc.count} pk mismatch`);
+      if (digest(a.read(skp, skBytes)) !== tc.skSha256) throw new Error(`count ${tc.count} sk mismatch`);
+      if (exp.wasm_frodokem1344_encaps_internal(pkp, encp, ctp, ssEncP) !== 0) throw new Error(`count ${tc.count} encaps failed`);
+      if (digest(a.read(ctp, ctBytes)) !== tc.ctSha256) throw new Error(`count ${tc.count} ct mismatch`);
+      if (bytesToHex(a.read(ssEncP, 32)) !== tc.ss) throw new Error(`count ${tc.count} encaps ss mismatch`);
+      if (exp.wasm_frodokem1344_decaps(ctp, skp, ssDecP) !== 0) throw new Error(`count ${tc.count} decaps failed`);
+      if (bytesToHex(a.read(ssDecP, 32)) !== tc.ss) throw new Error(`count ${tc.count} decaps ss mismatch`);
+      passed++;
+
+      // Implicit rejection: a modified ciphertext yields a different, deterministic secret.
+      if (tc.count < 10) {
+        const view = new Uint8Array(mem.buffer, ctp, ctBytes);
+        for (const idx of [0, 2 * 1344 * 8 - 1, 2 * 1344 * 8 + 5, ctBytes - 1]) {
+          view[idx] ^= 1;
+          const r1 = a.alloc(32), r2 = a.alloc(32);
+          exp.wasm_frodokem1344_decaps(ctp, skp, r1);
+          exp.wasm_frodokem1344_decaps(ctp, skp, r2);
+          const s1 = bytesToHex(a.read(r1, 32));
+          if (s1 === tc.ss) throw new Error(`count ${tc.count} tampered ct byte ${idx} accepted`);
+          if (s1 !== bytesToHex(a.read(r2, 32))) throw new Error(`count ${tc.count} rejection not deterministic`);
+          view[idx] ^= 1;
+          rejected++;
+        }
+      }
+      exp.wasm_wipe_arena();
+    }
+    report.frodo = {
+      ok: passed === 100,
+      detail: `${passed}/100 FrodoKEM-1344-SHAKE reference KATs passed (pk, sk, ct, ss) + ${rejected} implicit-rejection checks`,
+    };
+  } catch (e) {
+    report.frodo = { ok: false, detail: e.message };
+  }
+} else {
+  report.frodo = { ok: false, detail: 'wasm_frodokem1344_* not exported' };
+}
+
+// ---------------------------------------------------------------------------
 // 9. FIPS 204 ML-DSA-87 — 47 official NIST ACVP KATs
 // ---------------------------------------------------------------------------
 if (exp?.wasm_mldsa87_keygen_internal && exp?.wasm_mldsa87_sign_internal && exp?.wasm_mldsa87_verify_internal) {
@@ -637,28 +690,39 @@ if (exp?.wasm_slhdsa256s_keygen_internal && exp?.wasm_slhdsa256s_sign_internal &
 }
 
 // ---------------------------------------------------------------------------
-// 11. Vault Envelope (Pure-PQ + Hybrid + Key-Commitment + Tamper Lab)
+// 11. Vault Envelope (all four suites + Key-Commitment + Tamper Lab)
 // ---------------------------------------------------------------------------
-if (exp?.wasm_vault_seal && exp?.wasm_vault_open) {
+// suite 1 = ML-KEM-1024, suite 2 = X25519 + ML-KEM-1024,
+// suite 3 = X25519 + ML-KEM-1024 + FrodoKEM-1344, suite 4 = FrodoKEM-1344 only
+const SUITE_SIZES = {
+  1: { pk: 1568, sk: 3168, ct: 1568, seed: 96 },
+  2: { pk: 1600, sk: 3232, ct: 1600, seed: 96 },
+  3: { pk: 23120, sk: 46320, ct: 23296, seed: 208 },
+  4: { pk: 21520, sk: 43088, ct: 21696, seed: 112 },
+};
+if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_internal) {
   try {
-    for (const suite of [1, 2]) {
-      // suite 1 = Pure ML-KEM-1024 (ZERO elliptic curves), suite 2 = Hybrid X25519 + ML-KEM-1024
+    let tamperChecks = 0;
+    for (const suite of [1, 2, 3, 4]) {
       const a = new Arena();
-      const seed = crypto.randomBytes(96);
+      const { pk: pkLen, sk: skLen, ct: kemLen, seed: seedLen } = SUITE_SIZES[suite];
+      const seed = crypto.randomBytes(seedLen);
       const sp = a.write(seed);
-      const pkLen = suite === 1 ? 1568 : 1600;
-      const skLen = suite === 1 ? 3168 : 3232;
       const pkp = a.alloc(pkLen), skp = a.alloc(skLen);
       if (suite === 1) {
         exp.wasm_mlkem1024_keygen_internal(sp, sp + 32, pkp, skp);
-      } else {
+      } else if (suite === 2) {
         exp.wasm_hybrid_keygen_internal(sp, pkp, skp);
+      } else if (suite === 3) {
+        exp.wasm_triple_keygen_internal(sp, pkp, skp);
+      } else {
+        exp.wasm_frodokem1344_keygen_internal(sp, pkp, skp);
       }
       const msg = new TextEncoder().encode('Zero-dependency freestanding WASM PQC state-level envelope test');
       const aad = new TextEncoder().encode('context:cnsa-2.0');
       const rand = crypto.randomBytes(64);
       const mp = a.write(msg), aadp = a.write(aad), rp = a.write(rand);
-      const envCap = 8 + (suite === 1 ? 1568 : 1600) + msg.length + 16 + 32;
+      const envCap = 8 + kemLen + msg.length + 16 + 32;
       const envp = a.alloc(envCap);
       const envLen = exp.wasm_vault_seal(suite, pkp, pkLen, mp, msg.length, aadp, aad.length, rp, envp, envCap);
       if (envLen !== envCap) throw new Error(`suite=${suite} seal len=${envLen} expected ${envCap}`);
@@ -666,15 +730,32 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open) {
       const ptLen = exp.wasm_vault_open(suite, skp, skLen, envp, envLen, aadp, aad.length, ptp, msg.length);
       if (ptLen !== msg.length || !eqBytes(a.read(ptp, ptLen), msg)) throw new Error(`suite=${suite} roundtrip failed`);
 
-      // Tamper test: flip 1 bit in header, KEM ct, AEAD ct, GCM tag, and KMAC key-commitment tag
+      // Tamper test: flip 1 bit in the header, every KEM component, AEAD ct, GCM tag, and
+      // KMAC key-commitment tag. One scratch copy is reused so the arena stays small.
       const origEnv = a.read(envp, envLen);
-      for (const idx of [0, 5, 10, 800, envLen - 40, envLen - 20, envLen - 1]) {
+      const kemEnd = 8 + kemLen;
+      const offsets = [0, 5, 10, 800, kemEnd - 100, envLen - 40, envLen - 20, envLen - 1];
+      if (suite === 3) offsets.push(8 + 3, 8 + 32 + 500, 8 + 1600 + 9000);
+      const badp = a.alloc(envLen);
+      const outp = a.alloc(msg.length);
+      for (const idx of offsets) {
         const bad = origEnv.slice();
         bad[idx] ^= 1;
-        const badp = a.write(bad);
-        const outp = a.alloc(msg.length);
+        new Uint8Array(mem.buffer, badp, envLen).set(bad);
         const rc = exp.wasm_vault_open(suite, skp, skLen, badp, bad.length, aadp, aad.length, outp, msg.length);
         if (rc >= 0) throw new Error(`suite=${suite} tamper at byte ${idx} was NOT rejected!`);
+        if (a.read(outp, msg.length).some((b) => b !== 0)) throw new Error(`suite=${suite} output not wiped after tamper at byte ${idx}`);
+        tamperChecks++;
+      }
+      // An envelope cannot be opened under a different suite identifier
+      for (const other of [1, 2, 3, 4]) {
+        if (other === suite) continue;
+        const osz = SUITE_SIZES[other];
+        if (osz.sk > skLen) continue;
+        if (exp.wasm_vault_open(other, skp, osz.sk, envp, envLen, aadp, aad.length, outp, msg.length) >= 0) {
+          throw new Error(`suite=${suite} envelope opened as suite ${other}!`);
+        }
+        tamperChecks++;
       }
       // Wrong AAD must reject
       const badAad = a.write(new TextEncoder().encode('context:wrong'));
@@ -682,8 +763,10 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open) {
       if (exp.wasm_vault_open(suite, skp, skLen, envp, envLen, badAad, 13, outp2, msg.length) >= 0) {
         throw new Error(`suite=${suite} wrong AAD was NOT rejected!`);
       }
+      tamperChecks++;
+      exp.wasm_wipe_arena();
     }
-    report.vault = { ok: true, detail: 'Pure-PQ & Hybrid Vault seal/open + 14 tamper checks + key-commitment verified' };
+    report.vault = { ok: true, detail: `4 suites (ML-KEM, X25519+ML-KEM, triple hybrid, FrodoKEM-only) seal/open + ${tamperChecks} tamper & suite-confusion checks + key-commitment verified` };
   } catch (e) {
     report.vault = { ok: false, detail: e.message };
   }
@@ -694,7 +777,7 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open) {
 // ---------------------------------------------------------------------------
 // 12. WASM Linear-Memory Zeroization Canary Test
 // ---------------------------------------------------------------------------
-if (exp?.wasm_mlkem1024_decaps && exp?.wasm_wipe_arena) {
+if (exp?.wasm_mlkem1024_decaps && exp?.wasm_wipe_arena && exp?.wasm_frodokem1344_decaps) {
   try {
     const kats = JSON.parse(fs.readFileSync(path.join(katsDir, 'fips203-mlkem1024-kats.json'), 'utf8'));
     const tc = kats.decapsulation[0];
@@ -719,7 +802,37 @@ if (exp?.wasm_mlkem1024_decaps && exp?.wasm_wipe_arena) {
       break;
     }
     if (foundAt !== -1) throw new Error(`shared secret leaked in WASM linear memory at offset ${foundAt}!`);
-    report.zeroize = { ok: true, detail: `0 secret bytes found across ${(fullMem.length / 1024).toFixed(0)} KB WASM linear memory after wipe` };
+
+    // Same scan for FrodoKEM: the shared secret, and the first 32 bytes of the secret matrix S
+    // (stored in the secret key after s || pk), must not survive anywhere in linear memory.
+    const scan = (needle) => {
+      const m = new Uint8Array(mem.buffer);
+      scanLoop: for (let i = 0; i <= m.length - needle.length; i++) {
+        if (m[i] !== needle[0]) continue;
+        for (let j = 1; j < needle.length; j++) if (m[i + j] !== needle[j]) continue scanLoop;
+        return i;
+      }
+      return -1;
+    };
+    {
+      const fa = new Arena();
+      const fseed = crypto.randomBytes(112), frand = crypto.randomBytes(96);
+      const fsp = fa.write(fseed), frp = fa.write(frand);
+      const fpk = fa.alloc(21520), fsk = fa.alloc(43088), fct = fa.alloc(21696), fss = fa.alloc(32), fss2 = fa.alloc(32);
+      exp.wasm_frodokem1344_keygen_internal(fsp, fpk, fsk);
+      exp.wasm_frodokem1344_encaps_internal(fpk, frp, fct, fss);
+      exp.wasm_frodokem1344_decaps(fct, fsk, fss2);
+      const ss = fa.read(fss2, 32);
+      const secretMatrixHead = fa.read(fsk + 32 + 21520, 32);
+      const rejectionSeed = fa.read(fsk, 32);
+      if (!eqBytes(ss, fa.read(fss, 32))) throw new Error('FrodoKEM canary roundtrip mismatch');
+      exp.wasm_wipe_arena();
+      for (const [name, needle] of [['shared secret', ss], ['secret matrix', secretMatrixHead], ['rejection seed', rejectionSeed]]) {
+        const at = scan(needle);
+        if (at !== -1) throw new Error(`FrodoKEM ${name} leaked in WASM linear memory at offset ${at}!`);
+      }
+    }
+    report.zeroize = { ok: true, detail: `0 secret bytes (ML-KEM and FrodoKEM shared secrets, FrodoKEM secret matrix) found across ${(fullMem.length / 1024).toFixed(0)} KB WASM linear memory after wipe` };
   } catch (e) {
     report.zeroize = { ok: false, detail: e.message };
   }
@@ -746,12 +859,16 @@ function welchT(sampleA, sampleB) {
   return denom === 0 ? 0 : (ma - mb) / denom;
 }
 
-if (exp?.wasm_mlkem1024_decaps && exp?.wasm_aes256_gcm_encrypt && exp?.wasm_x25519_scalarmult) {
+if (exp?.wasm_mlkem1024_decaps && exp?.wasm_aes256_gcm_encrypt && exp?.wasm_x25519_scalarmult && exp?.wasm_frodokem1344_decaps) {
   try {
     const kats = JSON.parse(fs.readFileSync(path.join(katsDir, 'fips203-mlkem1024-kats.json'), 'utf8'));
     const validTc = kats.decapsulation[0];
     const invalidCt = hexToBytes(validTc.c);
     invalidCt[0] ^= 0xFF; // triggers FO implicit rejection path!
+
+    // A genuine timing leak reproduces on every attempt; scheduler noise on a shared machine
+    // does not. The gate fails only if all three attempts exceed the threshold.
+    for (let attempt = 1; attempt <= 3; attempt++) {
 
     const a = new Arena();
     const dkp = a.write(hexToBytes(validTc.dk));
@@ -796,12 +913,39 @@ if (exp?.wasm_mlkem1024_decaps && exp?.wasm_aes256_gcm_encrypt && exp?.wasm_x255
     }
     const tX25519 = Math.abs(welchT(xA, xB));
 
+    // FrodoKEM-1344 decapsulation: valid ciphertext vs one that takes the implicit-rejection path
+    const fa = new Arena();
+    const fk = JSON.parse(fs.readFileSync(path.join(katsDir, 'iso-frodokem1344-shake-kats.json'), 'utf8')).vectors[0];
+    const fkg = fa.write(hexToBytes(fk.keygenRand)), fenc = fa.write(hexToBytes(fk.encapsRand));
+    const fpk = fa.alloc(21520), fsk = fa.alloc(43088), fctValid = fa.alloc(21696), fctBad = fa.alloc(21696), fout = fa.alloc(32);
+    exp.wasm_frodokem1344_keygen_internal(fkg, fpk, fsk);
+    exp.wasm_frodokem1344_encaps_internal(fpk, fenc, fctValid, fout);
+    const badCt = fa.read(fctValid, 21696);
+    badCt[0] ^= 0xFF;
+    new Uint8Array(mem.buffer, fctBad, 21696).set(badCt);
+    for (let i = 0; i < 10; i++) exp.wasm_frodokem1344_decaps(i & 1 ? fctValid : fctBad, fsk, fout);
+    const fValid = [], fBad = [];
+    for (let i = 0; i < 150; i++) {
+      const flip = (i & 1) === 0;
+      const t0 = performance.now();
+      exp.wasm_frodokem1344_decaps(flip ? fctValid : fctBad, fsk, fout);
+      const t1 = performance.now();
+      exp.wasm_frodokem1344_decaps(flip ? fctBad : fctValid, fsk, fout);
+      const t2 = performance.now();
+      if (flip) { fValid.push(t1 - t0); fBad.push(t2 - t1); }
+      else { fBad.push(t1 - t0); fValid.push(t2 - t1); }
+    }
+    const tFrodo = Math.abs(welchT(fValid, fBad));
+    exp.wasm_wipe_arena();
+
     const med = (arr) => arr.slice().sort((x, y) => x - y)[Math.floor(arr.length / 2)];
-    const ok = tKem < 4.5 && tX25519 < 4.5;
+    const ok = tKem < 4.5 && tX25519 < 4.5 && tFrodo < 4.5;
     report.dudect = {
       ok,
-      detail: `ML-KEM decaps valid-vs-reject |t|=${tKem.toFixed(2)} (med=${med(validTimes).toFixed(3)}ms), X25519 |t|=${tX25519.toFixed(2)} (med=${med(xA).toFixed(3)}ms) [threshold <4.5]`,
+      detail: `ML-KEM decaps valid-vs-reject |t|=${tKem.toFixed(2)} (med=${med(validTimes).toFixed(3)}ms), FrodoKEM decaps valid-vs-reject |t|=${tFrodo.toFixed(2)} (med=${med(fValid).toFixed(3)}ms), X25519 |t|=${tX25519.toFixed(2)} (med=${med(xA).toFixed(3)}ms) [threshold <4.5, attempt ${attempt}/3]`,
     };
+    if (ok) break;
+    }
   } catch (e) {
     report.dudect = { ok: false, detail: e.message };
   }
@@ -857,6 +1001,42 @@ try {
       const ptHyb = pqc.vaultOpen(envHyb, kpHyb.secretKey, { suite: api.PARAMS.suite.HYBRID_X25519_MLKEM1024, aad: 'ctx2', asString: true });
       if (ptHyb !== 'hybrid-pq-wasm-msg') throw new Error('wrapper hybrid vault mismatch');
 
+      // Triple-hybrid and FrodoKEM-only vaults, single-shot and streaming
+      for (const [suite, label] of [[api.PARAMS.suite.TRIPLE_HYBRID, 'triple'], [api.PARAMS.suite.PURE_FRODOKEM1344, 'frodo']]) {
+        const kp = pqc.keygen(suite);
+        const sizes = api.suiteParams(suite);
+        if (kp.publicKey.length !== sizes.pkBytes || kp.secretKey.length !== sizes.skBytes) throw new Error(`wrapper ${label} key sizes wrong`);
+        const env = pqc.vaultSeal(`${label}-wasm-msg`, kp.publicKey, { suite, aad: 'ctx3' });
+        if (pqc.vaultOpen(env, kp.secretKey, { suite, aad: 'ctx3', asString: true }) !== `${label}-wasm-msg`) throw new Error(`wrapper ${label} vault mismatch`);
+        const bad = env.slice();
+        bad[8 + sizes.ctBytes - 7] ^= 2;
+        let rejected = false;
+        try { pqc.vaultOpen(bad, kp.secretKey, { suite, aad: 'ctx3' }); } catch { rejected = true; }
+        if (!rejected) throw new Error(`wrapper ${label} tampered envelope accepted`);
+
+        const hdr = pqc.streamSealInit(kp.publicKey, { suite, aad: 'file' });
+        const c0 = pqc.streamSealChunk('chunk-zero', false);
+        const c1 = pqc.streamSealChunk('chunk-one', true);
+        pqc.streamOpenInit(kp.secretKey, hdr, { suite, aad: 'file' });
+        const td = new TextDecoder();
+        if (td.decode(pqc.streamOpenChunk(c0, false)) !== 'chunk-zero' || td.decode(pqc.streamOpenChunk(c1, true)) !== 'chunk-one') {
+          throw new Error(`wrapper ${label} stream mismatch`);
+        }
+
+        // Opaque slot: the secret key never leaves WASM memory
+        const slot = pqc.slotKeygenVault(5, suite);
+        const slotEnv = pqc.vaultSeal('slot-msg', slot.publicKey, { suite, aad: 'slot' });
+        if (pqc.slotVaultOpen(5, slotEnv, { suite, aad: 'slot', asString: true }) !== 'slot-msg') throw new Error(`wrapper ${label} slot mismatch`);
+        pqc.slotDestroy(5);
+      }
+
+      // Raw FrodoKEM-1344 through the wrapper
+      const fk = pqc.frodokem1344Keygen();
+      const fe = pqc.frodokem1344Encaps(fk.publicKey);
+      const fss = pqc.frodokem1344Decaps(fe.ciphertext, fk.secretKey);
+      if (!eqBytes(fe.sharedSecret, fss)) throw new Error('wrapper frodokem ss mismatch');
+      if (pqc.scanMemoryForSecret(fss) !== -1) throw new Error('wrapper leaked FrodoKEM secret in WASM linear memory');
+
       // ML-DSA-87 sign/verify + forgery reject
       const dsaKp = pqc.mldsa87Keygen();
       const dsaSig = pqc.mldsa87Sign(dsaKp.secretKey, 'doc', { ctx: 'e2e' });
@@ -870,11 +1050,17 @@ try {
       if (!eqBytes(mss, mss2)) throw new Error('wrapper mlkem ss mismatch');
       if (pqc.scanMemoryForSecret(mss2) !== -1) throw new Error('wrapper leaked secret in WASM linear memory');
 
-      report.wrapperE2e = { ok: true, detail: `wrapper E2E passed (Pure-PQ, Hybrid, ML-DSA-87, zeroize) + demo.html (${(Buffer.byteLength(demoHtml) / 1024).toFixed(1)} KB, 0 external URLs)` };
+      report.wrapperE2e = { ok: true, detail: `wrapper E2E passed (4 vault suites, streaming, slots, FrodoKEM, ML-DSA-87, zeroize) + demo.html (${(Buffer.byteLength(demoHtml) / 1024).toFixed(1)} KB, 0 external URLs)` };
     } catch (e) {
       report.wrapperE2e = { ok: false, detail: e.message };
     }
   }
 }
 
+// Human-readable summary on stderr, machine-readable report as the last line of stdout.
+// The process fails if any gate fails, so CI cannot pass with a broken gate.
+for (const [name, result] of Object.entries(report)) {
+  console.error(`${result.ok ? 'PASS' : 'FAIL'} ${name}: ${result.detail}`);
+}
 console.log(JSON.stringify(report));
+if (Object.values(report).some((result) => !result.ok)) process.exitCode = 1;

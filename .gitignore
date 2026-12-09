@@ -1,12 +1,7 @@
 target/
-target-simd128/
+target-*/
 .ratchet/
-node_modules/
 proofs/**/*.olean
-proofs/**/*.ilean
-proofs/**/*.c
 paper/*.aux
 paper/*.log
 paper/*.out
-paper/*.toc
-paper/*.synctex.gz

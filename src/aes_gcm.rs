@@ -585,7 +585,7 @@ pub fn aes256_gcm_decrypt_scalar(
     }
     ct_zeroize(&mut e_j0);
 
-    let ok = ct_eq(&expected_tag, tag);
+    let ok = crate::ct::declassify_u8(ct_eq(&expected_tag, tag));
     ct_zeroize(&mut expected_tag);
 
     if ok != 1 {

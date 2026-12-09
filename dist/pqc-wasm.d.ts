@@ -3,12 +3,24 @@ export type BytesInput = Uint8Array | ArrayBufferView | ArrayLike<number> | stri
 export declare const PARAMS: Readonly<{
   mlkem1024: { ekBytes: 1568; dkBytes: 3168; ctBytes: 1568; ssBytes: 32 };
   hybrid: { pkBytes: 1600; skBytes: 3232; ctBytes: 1600; ssBytes: 32 };
+  frodokem1344: { pkBytes: 21520; skBytes: 43088; ctBytes: 21696; ssBytes: 32; keygenRandBytes: 112; encapsRandBytes: 96 };
+  triple: { pkBytes: 23120; skBytes: 46320; ctBytes: 23296; seedBytes: 208 };
   mldsa87: { pkBytes: 2592; skBytes: 4896; sigBytes: 4627 };
   slhdsa256s: { pkBytes: 64; skBytes: 128; sigBytes: 29792 };
-  suite: { PURE_MLKEM1024: 1; HYBRID_X25519_MLKEM1024: 2 };
-  stream: { pureHeaderBytes: 1608; hybridHeaderBytes: 1640; tagBytes: 16 };
+  suite: { PURE_MLKEM1024: 1; HYBRID_X25519_MLKEM1024: 2; TRIPLE_HYBRID: 3; PURE_FRODOKEM1344: 4 };
+  stream: { pureHeaderBytes: 1608; hybridHeaderBytes: 1640; tripleHeaderBytes: 23336; frodoHeaderBytes: 21736; tagBytes: 16 };
   maxKeySlots: 8;
 }>;
+
+/**
+ * Vault suite identifier.
+ * 1: ML-KEM-1024. 2: X25519 + ML-KEM-1024. 3: X25519 + ML-KEM-1024 + FrodoKEM-1344.
+ * 4: FrodoKEM-1344 only (no elliptic curves, no polynomial rings).
+ */
+export type SuiteId = 1 | 2 | 3 | 4;
+
+/** Public key, secret key and KEM ciphertext sizes for a suite. */
+export declare function suiteParams(suite: SuiteId): { pkBytes: number; skBytes: number; ctBytes: number };
 
 export declare class SecretBytes implements Disposable {
   constructor(bytes: Uint8Array | ArrayLike<number>);
@@ -35,6 +47,7 @@ export interface RigidityReport {
     mlkem1024NttZetas: boolean;
     mldsa87NttZetas: boolean;
     slhdsa256sHashOnly: boolean;
+    frodokem1344UnstructuredLwe: boolean;
   };
 }
 
@@ -65,9 +78,18 @@ export interface PqcWasmInstance {
   mlkem1024Decaps(ct: BytesInput, dk: BytesInput): Uint8Array;
 
   hybridKeygen(seed96?: BytesInput): KeyPair;
-  vaultSeal(plaintext: BytesInput, publicKey: BytesInput, opts?: { suite?: 1 | 2; aad?: BytesInput }): Uint8Array;
-  vaultOpen(envelope: BytesInput, secretKey: BytesInput, opts?: { suite?: 1 | 2; aad?: BytesInput; asString?: false }): Uint8Array;
-  vaultOpen(envelope: BytesInput, secretKey: BytesInput, opts: { suite?: 1 | 2; aad?: BytesInput; asString: true }): string;
+
+  frodokem1344Keygen(seed112?: BytesInput): KeyPair;
+  frodokem1344Encaps(publicKey: BytesInput, rand96?: BytesInput): { ciphertext: Uint8Array; sharedSecret: Uint8Array };
+  frodokem1344Decaps(ciphertext: BytesInput, secretKey: BytesInput): Uint8Array;
+
+  tripleKeygen(seed208?: BytesInput): KeyPair;
+  /** Key generation for any suite. Seed lengths: 64 (suite 1), 96 (suite 2), 208 (suite 3), 112 (suite 4). */
+  keygen(suite?: SuiteId, seed?: BytesInput | null): KeyPair;
+
+  vaultSeal(plaintext: BytesInput, publicKey: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput }): Uint8Array;
+  vaultOpen(envelope: BytesInput, secretKey: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput; asString?: false }): Uint8Array;
+  vaultOpen(envelope: BytesInput, secretKey: BytesInput, opts: { suite?: SuiteId; aad?: BytesInput; asString: true }): string;
 
   mldsa87Keygen(seed32?: BytesInput): KeyPair;
   mldsa87Sign(secretKey: BytesInput, message: BytesInput, opts?: { ctx?: BytesInput; rnd32?: BytesInput | null; deterministic?: boolean }): Uint8Array;
@@ -77,17 +99,18 @@ export interface PqcWasmInstance {
   slhdsa256sSign(secretKey: BytesInput, message: BytesInput, opts?: { ctx?: BytesInput; deterministic?: boolean }): Uint8Array;
   slhdsa256sVerify(publicKey: BytesInput, message: BytesInput, signature: BytesInput, opts?: { ctx?: BytesInput }): boolean;
 
-  slotKeygenVault(slotId: number, suite?: 1 | 2, seed96?: BytesInput | null): { slotId: number; suite: number; publicKey: Uint8Array };
+  /** Seed lengths: 96 (suites 1 and 2), 208 (suite 3), 112 (suite 4). */
+  slotKeygenVault(slotId: number, suite?: SuiteId, seed?: BytesInput | null): { slotId: number; suite: number; publicKey: Uint8Array };
   slotKeygenMldsa87(slotId: number, seed32?: BytesInput | null): { slotId: number; publicKey: Uint8Array };
-  slotVaultOpen(slotId: number, envelope: BytesInput, opts?: { suite?: 1 | 2; aad?: BytesInput; asString?: false }): Uint8Array;
-  slotVaultOpen(slotId: number, envelope: BytesInput, opts: { suite?: 1 | 2; aad?: BytesInput; asString: true }): string;
+  slotVaultOpen(slotId: number, envelope: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput; asString?: false }): Uint8Array;
+  slotVaultOpen(slotId: number, envelope: BytesInput, opts: { suite?: SuiteId; aad?: BytesInput; asString: true }): string;
   slotMldsa87Sign(slotId: number, message: BytesInput, opts?: { ctx?: BytesInput; rnd32?: BytesInput | null; deterministic?: boolean }): Uint8Array;
   slotDestroy(slotId: number): boolean;
   slotWipeAll(): void;
 
-  streamSealInit(publicKey: BytesInput, opts?: { suite?: 1 | 2; aad?: BytesInput; rand64?: BytesInput | null }): Uint8Array;
+  streamSealInit(publicKey: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput; rand64?: BytesInput | null }): Uint8Array;
   streamSealChunk(chunk: BytesInput, isFinal?: boolean): Uint8Array;
-  streamOpenInit(secretKey: BytesInput, header: BytesInput, opts?: { suite?: 1 | 2; aad?: BytesInput }): boolean;
+  streamOpenInit(secretKey: BytesInput, header: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput }): boolean;
   streamOpenChunk(ctAndTag: BytesInput, isFinal?: boolean): Uint8Array;
   streamReset(): void;
 

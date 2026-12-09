@@ -11,12 +11,65 @@
 export const PARAMS = Object.freeze({
   mlkem1024: { ekBytes: 1568, dkBytes: 3168, ctBytes: 1568, ssBytes: 32 },
   hybrid: { pkBytes: 1600, skBytes: 3232, ctBytes: 1600, ssBytes: 32 },
+  frodokem1344: { pkBytes: 21520, skBytes: 43088, ctBytes: 21696, ssBytes: 32, keygenRandBytes: 112, encapsRandBytes: 96 },
+  triple: { pkBytes: 23120, skBytes: 46320, ctBytes: 23296, seedBytes: 208 },
   mldsa87: { pkBytes: 2592, skBytes: 4896, sigBytes: 4627 },
   slhdsa256s: { pkBytes: 64, skBytes: 128, sigBytes: 29792 },
-  suite: { PURE_MLKEM1024: 1, HYBRID_X25519_MLKEM1024: 2 },
-  stream: { pureHeaderBytes: 1608, hybridHeaderBytes: 1640, tagBytes: 16 },
+  suite: {
+    PURE_MLKEM1024: 1,
+    HYBRID_X25519_MLKEM1024: 2,
+    TRIPLE_HYBRID: 3,
+    PURE_FRODOKEM1344: 4,
+  },
+  stream: { pureHeaderBytes: 1608, hybridHeaderBytes: 1640, tripleHeaderBytes: 23336, frodoHeaderBytes: 21736, tagBytes: 16 },
   maxKeySlots: 8,
 });
+
+/** Return `{ pkBytes, skBytes, ctBytes }` for a suite ID. */
+export function suiteParams(suite) {
+  switch (suite) {
+    case PARAMS.suite.PURE_MLKEM1024:
+      return { pkBytes: PARAMS.mlkem1024.ekBytes, skBytes: PARAMS.mlkem1024.dkBytes, ctBytes: PARAMS.mlkem1024.ctBytes };
+    case PARAMS.suite.HYBRID_X25519_MLKEM1024:
+      return { pkBytes: PARAMS.hybrid.pkBytes, skBytes: PARAMS.hybrid.skBytes, ctBytes: PARAMS.hybrid.ctBytes };
+    case PARAMS.suite.TRIPLE_HYBRID:
+      return { pkBytes: PARAMS.triple.pkBytes, skBytes: PARAMS.triple.skBytes, ctBytes: PARAMS.triple.ctBytes };
+    case PARAMS.suite.PURE_FRODOKEM1344:
+      return { pkBytes: PARAMS.frodokem1344.pkBytes, skBytes: PARAMS.frodokem1344.skBytes, ctBytes: PARAMS.frodokem1344.ctBytes };
+    default:
+      throw new Error(`Unknown APQW/APQS suite ${suite}`);
+  }
+}
+
+/** Seed length consumed by `slotKeygenVault` for a suite ID. */
+function slotSeedBytes(suite) {
+  switch (suite) {
+    case PARAMS.suite.PURE_MLKEM1024:
+    case PARAMS.suite.HYBRID_X25519_MLKEM1024:
+      return 96;
+    case PARAMS.suite.TRIPLE_HYBRID:
+      return PARAMS.triple.seedBytes;
+    case PARAMS.suite.PURE_FRODOKEM1344:
+      return PARAMS.frodokem1344.keygenRandBytes;
+    default:
+      throw new Error(`Unknown APQW/APQS suite ${suite}`);
+  }
+}
+
+function streamHeaderBytes(suite) {
+  switch (suite) {
+    case PARAMS.suite.PURE_MLKEM1024:
+      return PARAMS.stream.pureHeaderBytes;
+    case PARAMS.suite.HYBRID_X25519_MLKEM1024:
+      return PARAMS.stream.hybridHeaderBytes;
+    case PARAMS.suite.TRIPLE_HYBRID:
+      return PARAMS.stream.tripleHeaderBytes;
+    case PARAMS.suite.PURE_FRODOKEM1344:
+      return PARAMS.stream.frodoHeaderBytes;
+    default:
+      throw new Error(`Unknown APQS suite ${suite}`);
+  }
+}
 
 const SYM_DISPOSE = typeof Symbol !== 'undefined' && Symbol.dispose ? Symbol.dispose : Symbol('dispose');
 
@@ -199,7 +252,7 @@ export async function loadPqcWasm(wasmSource) {
     verifyParameterRigidity() {
       const mask = exp.wasm_verify_parameter_rigidity() >>> 0;
       return {
-        ok: mask === 0x3f,
+        ok: mask === 0x7f,
         mask,
         hex: '0x' + mask.toString(16),
         pillars: {
@@ -209,6 +262,7 @@ export async function loadPqcWasm(wasmSource) {
           mlkem1024NttZetas: Boolean(mask & 0x08),
           mldsa87NttZetas: Boolean(mask & 0x10),
           slhdsa256sHashOnly: Boolean(mask & 0x20),
+          frodokem1344UnstructuredLwe: Boolean(mask & 0x40),
         },
       };
     },
@@ -327,10 +381,87 @@ export async function loadPqcWasm(wasmSource) {
       });
     },
 
+    /** ISO/IEC 18033-2 FrodoKEM-1344-SHAKE (plain unstructured ring-degree-1 LWE; zero NTT, zero EC). */
+    frodokem1344Keygen(seed112) {
+      const s = seed112 ? toBytes(seed112) : randomBytes(PARAMS.frodokem1344.keygenRandBytes, 'frodo-kg');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [sp] = write(s);
+          const pkp = alloc(PARAMS.frodokem1344.pkBytes);
+          const skp = alloc(PARAMS.frodokem1344.skBytes);
+          const rc = exp.wasm_frodokem1344_keygen_internal(sp, pkp, skp);
+          if (rc !== 0) throw new Error(`FrodoKEM-1344 keygen failed (code ${rc})`);
+          return { publicKey: read(pkp, PARAMS.frodokem1344.pkBytes), secretKey: read(skp, PARAMS.frodokem1344.skBytes) };
+        });
+      } finally {
+        if (!seed112) s.fill(0);
+      }
+    },
+
+    frodokem1344Encaps(publicKey, rand96) {
+      const r = rand96 ? toBytes(rand96) : randomBytes(PARAMS.frodokem1344.encapsRandBytes, 'frodo-enc');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [pkp] = write(publicKey);
+          const [rp] = write(r);
+          const ctp = alloc(PARAMS.frodokem1344.ctBytes);
+          const ssp = alloc(PARAMS.frodokem1344.ssBytes);
+          const rc = exp.wasm_frodokem1344_encaps_internal(pkp, rp, ctp, ssp);
+          if (rc !== 0) throw new Error(`FrodoKEM-1344 encaps failed (code ${rc})`);
+          return { ciphertext: read(ctp, PARAMS.frodokem1344.ctBytes), sharedSecret: read(ssp, PARAMS.frodokem1344.ssBytes) };
+        });
+      } finally {
+        if (!rand96) r.fill(0);
+      }
+    },
+
+    frodokem1344Decaps(ciphertext, secretKey) {
+      return withArena(({ alloc, write, read }) => {
+        const [ctp] = write(ciphertext);
+        const [skp] = write(secretKey);
+        const ssp = alloc(PARAMS.frodokem1344.ssBytes);
+        const rc = exp.wasm_frodokem1344_decaps(ctp, skp, ssp);
+        if (rc !== 0) throw new Error(`FrodoKEM-1344 decaps failed (code ${rc})`);
+        return read(ssp, PARAMS.frodokem1344.ssBytes);
+      });
+    },
+
+    /** Conservative Triple-Hybrid keypair: X25519 + ML-KEM-1024 + FrodoKEM-1344-SHAKE. */
+    tripleKeygen(seed208) {
+      const s = seed208 ? toBytes(seed208) : randomBytes(PARAMS.triple.seedBytes, 'triple-kg');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [sp] = write(s);
+          const pkp = alloc(PARAMS.triple.pkBytes);
+          const skp = alloc(PARAMS.triple.skBytes);
+          const rc = exp.wasm_triple_keygen_internal(sp, pkp, skp);
+          if (rc !== 0) throw new Error(`Triple-Hybrid keygen failed (code ${rc})`);
+          return { publicKey: read(pkp, PARAMS.triple.pkBytes), secretKey: read(skp, PARAMS.triple.skBytes) };
+        });
+      } finally {
+        if (!seed208) s.fill(0);
+      }
+    },
+
+    /** Unified keygen dispatcher for any `PARAMS.suite.*` (1..=4). */
+    keygen(suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, seed = null) {
+      switch (suite) {
+        case PARAMS.suite.PURE_MLKEM1024:
+          return this.mlkem1024Keygen(seed);
+        case PARAMS.suite.HYBRID_X25519_MLKEM1024:
+          return this.hybridKeygen(seed);
+        case PARAMS.suite.TRIPLE_HYBRID:
+          return this.tripleKeygen(seed);
+        case PARAMS.suite.PURE_FRODOKEM1344:
+          return this.frodokem1344Keygen(seed);
+        default:
+          throw new Error(`Unknown suite ${suite}`);
+      }
+    },
     vaultSeal(plaintext, publicKey, { suite = PARAMS.suite.PURE_MLKEM1024, aad = '' } = {}) {
       const pt = toBytes(plaintext);
       const rand = randomBytes(64, 'vault-seal');
-      const kemLen = suite === PARAMS.suite.HYBRID_X25519_MLKEM1024 ? 1600 : 1568;
+      const kemLen = suiteParams(suite).ctBytes;
       const outCap = 8 + kemLen + pt.length + 16 + 32;
       return withArena(({ alloc, write, read }) => {
         const [pkp, pkl] = write(publicKey);
@@ -346,7 +477,7 @@ export async function loadPqcWasm(wasmSource) {
 
     vaultOpen(envelope, secretKey, { suite = PARAMS.suite.PURE_MLKEM1024, aad = '', asString = false } = {}) {
       const env = toBytes(envelope);
-      const kemLen = suite === PARAMS.suite.HYBRID_X25519_MLKEM1024 ? 1600 : 1568;
+      const kemLen = suiteParams(suite).ctBytes;
       const maxPt = Math.max(0, env.length - (8 + kemLen + 16 + 32));
       const pt = withArena(({ alloc, write, read }) => {
         const [skp, skl] = write(secretKey);
@@ -434,19 +565,21 @@ export async function loadPqcWasm(wasmSource) {
     },
 
     /** Opaque in-WASM key slots: secret keys remain inside WASM linear memory (never copied to JS heap). */
-    slotKeygenVault(slotId, suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, seed96 = null) {
-      const s = seed96 ? toBytes(seed96) : randomBytes(96, 'slot-vault-kg');
-      const pkLen = suite === PARAMS.suite.HYBRID_X25519_MLKEM1024 ? PARAMS.hybrid.pkBytes : PARAMS.mlkem1024.ekBytes;
+    slotKeygenVault(slotId, suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, seed = null) {
+      const seedLen = slotSeedBytes(suite);
+      const s = seed ? toBytes(seed) : randomBytes(seedLen, 'slot-vault-kg');
+      if (s.length !== seedLen) throw new Error(`Suite ${suite} slot keygen needs a ${seedLen}-byte seed`);
+      const pkLen = suiteParams(suite).pkBytes;
       try {
         return withArena(({ alloc, write, read }) => {
           const [sp] = write(s);
           const pkp = alloc(pkLen);
-          const n = exp.wasm_slot_keygen_vault(slotId, suite, sp, pkp, pkLen);
+          const n = exp.wasm_slot_keygen_vault_v2(slotId, suite, sp, seedLen, pkp, pkLen);
           if (n < 0) throw new Error(`Slot keygen failed (code ${n})`);
           return { slotId, suite, publicKey: read(pkp, n) };
         });
       } finally {
-        if (!seed96) s.fill(0);
+        if (!seed) s.fill(0);
       }
     },
 
@@ -467,7 +600,7 @@ export async function loadPqcWasm(wasmSource) {
 
     slotVaultOpen(slotId, envelope, { suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, aad = '', asString = false } = {}) {
       const env = toBytes(envelope);
-      const kemLen = suite === PARAMS.suite.HYBRID_X25519_MLKEM1024 ? 1600 : 1568;
+      const kemLen = suiteParams(suite).ctBytes;
       const maxPt = Math.max(0, env.length - (8 + kemLen + 16 + 32));
       const pt = withArena(({ alloc, write, read }) => {
         const [envp, envl] = write(env);
@@ -503,9 +636,7 @@ export async function loadPqcWasm(wasmSource) {
     /** APQS v1 chunked STREAM AEAD for arbitrary-length messages inside the fixed WASM arena. */
     streamSealInit(publicKey, { suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, aad = '', rand64 = null } = {}) {
       const r = rand64 ? toBytes(rand64) : randomBytes(64, 'apqs-seal');
-      const hdrLen = suite === PARAMS.suite.HYBRID_X25519_MLKEM1024
-        ? PARAMS.stream.hybridHeaderBytes
-        : PARAMS.stream.pureHeaderBytes;
+      const hdrLen = streamHeaderBytes(suite);
       try {
         return withArena(({ alloc, write, read }) => {
           const [pkp, pkl] = write(publicKey);

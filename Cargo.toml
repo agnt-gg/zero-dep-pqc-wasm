@@ -1,16 +1,18 @@
 [package]
 name = "pqc_core"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/agnt-gg/zero-dep-pqc-wasm"
 homepage = "https://agnt.gg/whitepapers/zero-dependency-verified-pqc-wasm"
-description = "100% from-scratch, zero-dependency, no_std post-quantum cryptography core (FIPS 202/203/204/205 + bitsliced AES-256-GCM + rigid X25519 + APQW/APQS vaults) for freestanding WASM and native targets."
+description = "100% from-scratch, zero-dependency, no_std post-quantum cryptography core (FIPS 202/203/204/205, FrodoKEM-1344, bitsliced AES-256-GCM, X25519, APQW/APQS vaults) for freestanding WASM and native targets."
 
 [features]
 default = ["ffi", "simd"]
 ffi = []
 simd = []
+# Verification builds only: routes `ct::declassify_*` to a hook supplied by verify/ctgrind_bench.c.
+ctgrind = []
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]

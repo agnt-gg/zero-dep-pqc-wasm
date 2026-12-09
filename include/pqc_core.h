@@ -1,5 +1,5 @@
 /*
- * pqc_core.h — C99 ABI for pqc_core v1.0.0 (Zero-Dependency Post-Quantum Cryptography Core)
+ * pqc_core.h — C99 ABI for pqc_core v1.1.0 (Zero-Dependency Post-Quantum Cryptography Core)
  *
  * All pointer arguments are checked for null, length overflow, and input/output aliasing.
  * Invalid pointer arguments return PQC_ERR_INVALID_PTR (-100).
@@ -17,6 +17,8 @@ extern "C" {
 
 #define PQC_SUITE_PURE_MLKEM1024        1u
 #define PQC_SUITE_HYBRID_X25519_MLKEM   2u
+#define PQC_SUITE_TRIPLE_HYBRID         3u  /* X25519 + ML-KEM-1024 + FrodoKEM-1344 */
+#define PQC_SUITE_PURE_FRODOKEM1344     4u  /* unstructured LWE only */
 
 #define PQC_MLKEM1024_EK_BYTES          1568u
 #define PQC_MLKEM1024_DK_BYTES          3168u
@@ -26,6 +28,18 @@ extern "C" {
 #define PQC_HYBRID_PK_BYTES             1600u
 #define PQC_HYBRID_SK_BYTES             3232u
 #define PQC_HYBRID_CT_BYTES             1600u
+
+#define PQC_FRODOKEM1344_PK_BYTES       21520u
+#define PQC_FRODOKEM1344_SK_BYTES       43088u
+#define PQC_FRODOKEM1344_CT_BYTES       21696u
+#define PQC_FRODOKEM1344_SS_BYTES       32u
+#define PQC_FRODOKEM1344_KEYGEN_RAND_BYTES 112u
+#define PQC_FRODOKEM1344_ENCAPS_RAND_BYTES 96u
+
+#define PQC_TRIPLE_PK_BYTES             23120u
+#define PQC_TRIPLE_SK_BYTES             46320u
+#define PQC_TRIPLE_CT_BYTES             23296u
+#define PQC_TRIPLE_SEED_BYTES           208u
 
 #define PQC_MLDSA87_PK_BYTES            2592u
 #define PQC_MLDSA87_SK_BYTES            4896u
@@ -37,6 +51,8 @@ extern "C" {
 
 #define PQC_STREAM_PURE_HEADER_BYTES    1608u
 #define PQC_STREAM_HYBRID_HEADER_BYTES  1640u
+#define PQC_STREAM_TRIPLE_HEADER_BYTES  23336u
+#define PQC_STREAM_FRODO_HEADER_BYTES   21736u
 #define PQC_GCM_TAG_BYTES               16u
 #define PQC_COMMIT_TAG_BYTES            32u
 
@@ -44,7 +60,7 @@ extern "C" {
 #define PQC_ERR_INVALID_PTR             (-100)
 #define PQC_ERR_INVALID_SLOT            (-101)
 
-/* Live 6-pillar parameter rigidity audit (returns 0x3f when all pass) */
+/* Live 7-pillar parameter rigidity audit (returns 0x7f when all pass) */
 uint32_t wasm_verify_parameter_rigidity(void);
 
 /* FIPS 202 / SP 800-185 */
@@ -77,6 +93,12 @@ int32_t wasm_mlkem1024_validate_dk(const uint8_t *dk, size_t dk_len);
 int32_t wasm_mlkem1024_keygen_internal(const uint8_t *d32, const uint8_t *z32, uint8_t *ek, uint8_t *dk);
 int32_t wasm_mlkem1024_encaps_internal(const uint8_t *ek, const uint8_t *m32, uint8_t *ct, uint8_t *ss32);
 int32_t wasm_mlkem1024_decaps(const uint8_t *ct, const uint8_t *dk, uint8_t *ss32);
+
+/* FrodoKEM-1344-SHAKE (ISO/IEC 18033-2:2006/Amd 2:2026), unstructured LWE.
+ * rand112 = s[32] || seedSE[64] || z[16]; rand96 = mu[32] || salt[64]. */
+int32_t wasm_frodokem1344_keygen_internal(const uint8_t *rand112, uint8_t *pk, uint8_t *sk);
+int32_t wasm_frodokem1344_encaps_internal(const uint8_t *pk, const uint8_t *rand96, uint8_t *ct, uint8_t *ss32);
+int32_t wasm_frodokem1344_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss32);
 
 /* FIPS 204 ML-DSA-87 */
 int32_t wasm_mldsa87_keygen_internal(const uint8_t *seed32, uint8_t *pk, uint8_t *sk);
@@ -112,8 +134,10 @@ int32_t pqc_drbg_generate_ctx(void *state, const uint8_t *extra, size_t extra_le
                               uint8_t *out, size_t out_len);
 int32_t pqc_drbg_zeroize_ctx(void *state);
 
-/* APQW v1 Single-Shot Key-Committing Vault */
+/* APQW v1 Single-Shot Key-Committing Vault (suites 1..4) */
 int32_t wasm_hybrid_keygen_internal(const uint8_t *seed96, uint8_t *pk, uint8_t *sk);
+/* seed208 = mlkem_d[32] || mlkem_z[32] || x25519_sk[32] || frodo_rand[112] */
+int32_t wasm_triple_keygen_internal(const uint8_t *seed208, uint8_t *pk, uint8_t *sk);
 int32_t wasm_vault_seal(uint8_t suite, const uint8_t *pk, size_t pk_len,
                         const uint8_t *pt, size_t pt_len,
                         const uint8_t *aad, size_t aad_len,
@@ -123,7 +147,7 @@ int32_t wasm_vault_open(uint8_t expected_suite, const uint8_t *sk, size_t sk_len
                         const uint8_t *aad, size_t aad_len,
                         uint8_t *out, size_t out_cap);
 
-/* APQS v1 Chunked STREAM AEAD */
+/* APQS v1 Chunked STREAM AEAD (suites 1..4) */
 int32_t wasm_stream_seal_init(uint8_t suite, const uint8_t *pk, size_t pk_len,
                               const uint8_t *aad, size_t aad_len,
                               const uint8_t *rand64, uint8_t *hdr_out, size_t hdr_out_cap);

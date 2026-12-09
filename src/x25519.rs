@@ -305,7 +305,10 @@ pub fn x25519_public_key(scalar: &[u8; 32]) -> [u8; 32] {
 
 /// Constant-time check for all-zero X25519 shared secret (contributory check, RFC 7748 §6.1).
 /// Returns 1 if all-zero (invalid low-order point), 0 if valid non-zero.
+///
+/// The result is a public verdict: with a clamped scalar the output is all-zero exactly when the
+/// peer's public value is a low-order point, whatever the scalar is.
 pub fn x25519_is_zero(ss: &[u8; 32]) -> u8 {
     let zeros = [0u8; 32];
-    crate::ct::ct_eq(ss, &zeros)
+    crate::ct::declassify_u8(crate::ct::ct_eq(ss, &zeros))
 }

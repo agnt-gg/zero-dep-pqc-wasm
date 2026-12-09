@@ -8,6 +8,7 @@
 pub mod aes_gcm;
 pub mod ct;
 pub mod envelope;
+pub mod frodokem1344;
 pub mod keccak;
 pub mod mldsa87;
 pub mod mlkem1024;
@@ -45,8 +46,8 @@ pub mod ffi {
     pub const ERR_INVALID_PTR: i32 = -100;
     pub const ERR_INVALID_SLOT: i32 = -101;
 
-    // Static Linear-Memory Arena (Zero Heap Allocator in WASM)
-    pub const ARENA_SIZE: usize = 256 * 1024;
+    // Static Linear-Memory Arena (Zero Heap Allocator in WASM; 384 KB supports Suite 3 Triple-Hybrid + streaming)
+    pub const ARENA_SIZE: usize = 384 * 1024;
     static mut IO_ARENA: [u8; ARENA_SIZE] = [0u8; ARENA_SIZE];
 
     /// Validate that `[ptr, ptr + len)` does not overflow, is non-null when `len > 0`,
@@ -497,6 +498,106 @@ pub mod ffi {
     }
 
     // -----------------------------------------------------------------------
+    // ISO/IEC 18033-2 FrodoKEM-1344-SHAKE Exports (Unstructured Plain LWE)
+    // -----------------------------------------------------------------------
+
+    #[no_mangle]
+    pub extern "C" fn wasm_frodokem1344_keygen_internal(
+        rand112_ptr: *const u8,
+        pk_ptr: *mut u8,
+        sk_ptr: *mut u8,
+    ) -> i32 {
+        let ins = [(rand112_ptr, frodokem1344::KEYGEN_RAND_BYTES)];
+        if !out_disjoint(pk_ptr, frodokem1344::PK_BYTES, &ins)
+            || !out_disjoint(sk_ptr, frodokem1344::SK_BYTES, &ins)
+            || ranges_overlap(
+                pk_ptr as *const u8,
+                frodokem1344::PK_BYTES,
+                sk_ptr as *const u8,
+                frodokem1344::SK_BYTES,
+            )
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (r, pk, sk) = unsafe {
+            match (
+                as_array::<{ frodokem1344::KEYGEN_RAND_BYTES }>(rand112_ptr),
+                as_array_mut::<{ frodokem1344::PK_BYTES }>(pk_ptr),
+                as_array_mut::<{ frodokem1344::SK_BYTES }>(sk_ptr),
+            ) {
+                (Some(r), Some(p), Some(s)) => (r, p, s),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        frodokem1344::keygen_internal(r, pk, sk);
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn wasm_frodokem1344_encaps_internal(
+        pk_ptr: *const u8,
+        rand96_ptr: *const u8,
+        ct_ptr: *mut u8,
+        ss_ptr: *mut u8,
+    ) -> i32 {
+        let ins = [
+            (pk_ptr, frodokem1344::PK_BYTES),
+            (rand96_ptr, frodokem1344::ENCAPS_RAND_BYTES),
+        ];
+        if !out_disjoint(ct_ptr, frodokem1344::CT_BYTES, &ins)
+            || !out_disjoint(ss_ptr, frodokem1344::SS_BYTES, &ins)
+            || ranges_overlap(
+                ct_ptr as *const u8,
+                frodokem1344::CT_BYTES,
+                ss_ptr as *const u8,
+                frodokem1344::SS_BYTES,
+            )
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (pk, r, ct, ss) = unsafe {
+            match (
+                as_array::<{ frodokem1344::PK_BYTES }>(pk_ptr),
+                as_array::<{ frodokem1344::ENCAPS_RAND_BYTES }>(rand96_ptr),
+                as_array_mut::<{ frodokem1344::CT_BYTES }>(ct_ptr),
+                as_array_mut::<{ frodokem1344::SS_BYTES }>(ss_ptr),
+            ) {
+                (Some(p), Some(r), Some(c), Some(s)) => (p, r, c, s),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        frodokem1344::encaps_internal(pk, r, ct, ss);
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn wasm_frodokem1344_decaps(
+        ct_ptr: *const u8,
+        sk_ptr: *const u8,
+        ss_ptr: *mut u8,
+    ) -> i32 {
+        if !out_disjoint(
+            ss_ptr,
+            frodokem1344::SS_BYTES,
+            &[(ct_ptr, frodokem1344::CT_BYTES), (sk_ptr, frodokem1344::SK_BYTES)],
+        ) {
+            return ERR_INVALID_PTR;
+        }
+        let (ct, sk, ss) = unsafe {
+            match (
+                as_array::<{ frodokem1344::CT_BYTES }>(ct_ptr),
+                as_array::<{ frodokem1344::SK_BYTES }>(sk_ptr),
+                as_array_mut::<{ frodokem1344::SS_BYTES }>(ss_ptr),
+            ) {
+                (Some(c), Some(k), Some(s)) => (c, k, s),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        frodokem1344::decapsulate(ct, sk, ss);
+        0
+    }
+
+    // -----------------------------------------------------------------------
     // FIPS 204 ML-DSA-87 Exports
     // -----------------------------------------------------------------------
 
@@ -944,6 +1045,38 @@ pub mod ffi {
     }
 
     #[no_mangle]
+    pub extern "C" fn wasm_triple_keygen_internal(
+        seed208_ptr: *const u8,
+        pk_ptr: *mut u8,
+        sk_ptr: *mut u8,
+    ) -> i32 {
+        let ins = [(seed208_ptr, envelope::TRIPLE_SEED_BYTES)];
+        if !out_disjoint(pk_ptr, envelope::TRIPLE_PK_BYTES, &ins)
+            || !out_disjoint(sk_ptr, envelope::TRIPLE_SK_BYTES, &ins)
+            || ranges_overlap(
+                pk_ptr as *const u8,
+                envelope::TRIPLE_PK_BYTES,
+                sk_ptr as *const u8,
+                envelope::TRIPLE_SK_BYTES,
+            )
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (seed, pk, sk) = unsafe {
+            match (
+                as_array::<{ envelope::TRIPLE_SEED_BYTES }>(seed208_ptr),
+                as_array_mut::<{ envelope::TRIPLE_PK_BYTES }>(pk_ptr),
+                as_array_mut::<{ envelope::TRIPLE_SK_BYTES }>(sk_ptr),
+            ) {
+                (Some(s), Some(p), Some(k)) => (s, p, k),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        envelope::triple_keygen_internal(seed, pk, sk);
+        0
+    }
+
+    #[no_mangle]
     pub extern "C" fn wasm_vault_seal(
         suite: u8,
         pk_ptr: *const u8,
@@ -1117,11 +1250,16 @@ pub mod ffi {
     const SLOT_MLKEM1024_DK: u8 = 1;
     const SLOT_HYBRID_SK: u8 = 2;
     const SLOT_MLDSA87_SK: u8 = 3;
+    const SLOT_TRIPLE_SK: u8 = 4;
+    const SLOT_FRODO_SK: u8 = 5;
+
+    /// Largest secret key any slot can hold (Suite 3 triple-hybrid).
+    const SLOT_CAPACITY: usize = envelope::TRIPLE_SK_BYTES;
 
     struct KeySlot {
         kind: u8,
         len: usize,
-        data: [u8; mldsa87::SK_BYTES],
+        data: [u8; SLOT_CAPACITY],
     }
 
     impl KeySlot {
@@ -1129,7 +1267,7 @@ pub mod ffi {
             Self {
                 kind: SLOT_EMPTY,
                 len: 0,
-                data: [0u8; mldsa87::SK_BYTES],
+                data: [0u8; SLOT_CAPACITY],
             }
         }
         fn wipe(&mut self) {
@@ -1205,6 +1343,82 @@ pub mod ffi {
         }
     }
 
+    /// Generate a keypair for any vault suite (1..=4) whose secret key stays inside WASM slot
+    /// `slot_id`. `seed_len` must be 96 (suites 1 and 2), 208 (suite 3) or 112 (suite 4).
+    /// Only the public key is copied into `pk_out_ptr`.
+    #[no_mangle]
+    pub extern "C" fn wasm_slot_keygen_vault_v2(
+        slot_id: usize,
+        suite: u8,
+        seed_ptr: *const u8,
+        seed_len: usize,
+        pk_out_ptr: *mut u8,
+        pk_out_cap: usize,
+    ) -> i32 {
+        if slot_id >= MAX_KEY_SLOTS {
+            return ERR_INVALID_SLOT;
+        }
+        if suite == envelope::SUITE_PURE_MLKEM1024 || suite == envelope::SUITE_HYBRID_X25519_MLKEM1024 {
+            if seed_len != 96 {
+                return -1;
+            }
+            return wasm_slot_keygen_vault(slot_id, suite, seed_ptr, pk_out_ptr, pk_out_cap);
+        }
+        if !out_disjoint(pk_out_ptr, pk_out_cap, &[(seed_ptr, seed_len)]) {
+            return ERR_INVALID_PTR;
+        }
+        let (seed, pk_out) = unsafe {
+            match (as_slice(seed_ptr, seed_len), as_slice_mut(pk_out_ptr, pk_out_cap)) {
+                (Some(s), Some(p)) => (s, p),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        let slot = unsafe { &mut (*core::ptr::addr_of_mut!(KEY_SLOTS))[slot_id] };
+        slot.wipe();
+        if suite == envelope::SUITE_TRIPLE_HYBRID {
+            let seed_arr: &[u8; envelope::TRIPLE_SEED_BYTES] = match seed.try_into() {
+                Ok(s) => s,
+                Err(_) => return -1,
+            };
+            if pk_out.len() < envelope::TRIPLE_PK_BYTES {
+                return -2;
+            }
+            let pk_arr: &mut [u8; envelope::TRIPLE_PK_BYTES] =
+                match (&mut pk_out[0..envelope::TRIPLE_PK_BYTES]).try_into() {
+                    Ok(p) => p,
+                    Err(_) => return -2,
+                };
+            envelope::triple_keygen_internal(seed_arr, pk_arr, &mut slot.data);
+            slot.kind = SLOT_TRIPLE_SK;
+            slot.len = envelope::TRIPLE_SK_BYTES;
+            envelope::TRIPLE_PK_BYTES as i32
+        } else if suite == envelope::SUITE_PURE_FRODOKEM1344 {
+            let seed_arr: &[u8; frodokem1344::KEYGEN_RAND_BYTES] = match seed.try_into() {
+                Ok(s) => s,
+                Err(_) => return -1,
+            };
+            if pk_out.len() < frodokem1344::PK_BYTES {
+                return -2;
+            }
+            let pk_arr: &mut [u8; frodokem1344::PK_BYTES] =
+                match (&mut pk_out[0..frodokem1344::PK_BYTES]).try_into() {
+                    Ok(p) => p,
+                    Err(_) => return -2,
+                };
+            let sk_arr: &mut [u8; frodokem1344::SK_BYTES] =
+                match (&mut slot.data[0..frodokem1344::SK_BYTES]).try_into() {
+                    Ok(s) => s,
+                    Err(_) => return -2,
+                };
+            frodokem1344::keygen_internal(seed_arr, pk_arr, sk_arr);
+            slot.kind = SLOT_FRODO_SK;
+            slot.len = frodokem1344::SK_BYTES;
+            frodokem1344::PK_BYTES as i32
+        } else {
+            -1
+        }
+    }
+
     /// Generate an ML-DSA-87 keypair whose secret key stays inside WASM slot `slot_id`.
     #[no_mangle]
     pub extern "C" fn wasm_slot_keygen_mldsa87(
@@ -1228,7 +1442,7 @@ pub mod ffi {
         slot.wipe();
         let mut sk = [0u8; mldsa87::SK_BYTES];
         mldsa87::keygen_internal(seed, pk_out, &mut sk);
-        ct::copy_bytes(&mut slot.data, &sk);
+        ct::copy_bytes(&mut slot.data[0..mldsa87::SK_BYTES], &sk);
         ct::ct_zeroize(&mut sk);
         slot.kind = SLOT_MLDSA87_SK;
         slot.len = mldsa87::SK_BYTES;
@@ -1267,6 +1481,8 @@ pub mod ffi {
         let expected_kind = match expected_suite {
             envelope::SUITE_PURE_MLKEM1024 => SLOT_MLKEM1024_DK,
             envelope::SUITE_HYBRID_X25519_MLKEM1024 => SLOT_HYBRID_SK,
+            envelope::SUITE_TRIPLE_HYBRID => SLOT_TRIPLE_SK,
+            envelope::SUITE_PURE_FRODOKEM1344 => SLOT_FRODO_SK,
             _ => return -3,
         };
         if slot.kind != expected_kind {
@@ -1308,7 +1524,11 @@ pub mod ffi {
         if slot.kind != SLOT_MLDSA87_SK {
             return ERR_INVALID_SLOT;
         }
-        if mldsa87::sign_pure(&slot.data, msg, ctx, rnd, sig) { 0 } else { -1 }
+        let sk: &[u8; mldsa87::SK_BYTES] = match slot.data[0..mldsa87::SK_BYTES].try_into() {
+            Ok(s) => s,
+            Err(_) => return ERR_INVALID_SLOT,
+        };
+        if mldsa87::sign_pure(sk, msg, ctx, rnd, sig) { 0 } else { -1 }
     }
 
     #[no_mangle]
@@ -1338,9 +1558,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rigidity_all_six_pillars() {
+    fn test_rigidity_all_seven_pillars() {
         let mask = rigidity::verify_parameter_rigidity();
-        assert_eq!(mask, 0x3f, "All 6 parameter rigidity pillars must pass");
+        assert_eq!(mask, 0x7f, "All 7 parameter rigidity pillars must pass");
     }
 
     #[test]
@@ -1435,6 +1655,194 @@ mod tests {
         tag[0] ^= 1;
         assert!(!aes_gcm::aes256_gcm_decrypt(&key, &iv, aad, &ct, &tag, &mut out));
         assert_eq!(out, [0u8; 27]);
+    }
+
+    #[test]
+    fn test_vault_suites_3_and_4_triple_and_unstructured_frodo() {
+        // Suite 3: Conservative Triple-Hybrid (X25519 + ML-KEM-1024 + FrodoKEM-1344-SHAKE)
+        let mut t_pk = Box::new([0u8; envelope::TRIPLE_PK_BYTES]);
+        let mut t_sk = Box::new([0u8; envelope::TRIPLE_SK_BYTES]);
+        envelope::triple_keygen_internal(&[0x5Au8; envelope::TRIPLE_SEED_BYTES], &mut t_pk, &mut t_sk);
+        let msg = b"triple-hybrid surviving elliptic-curve AND structured-lattice breaks";
+        let aad = b"suite3-aad";
+        let mut env = vec![0u8; envelope::TRIPLE_CT_BYTES + 256];
+        let n = envelope::vault_seal(envelope::SUITE_TRIPLE_HYBRID, &t_pk[..], msg, aad, &[0xA5u8; 64], &mut env);
+        assert!(n > 0);
+        let env_len = n as usize;
+        let mut out = vec![0u8; 128];
+        let dec = envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &t_sk[..], &env[..env_len], aad, &mut out);
+        assert_eq!(dec as usize, msg.len());
+        assert_eq!(&out[..msg.len()], msg);
+
+        // Tamper 1 bit in FrodoKEM portion of Suite 3 ciphertext -> opaque ERR_AUTH_FAILED + zeroized out
+        let mut bad = env[..env_len].to_vec();
+        bad[envelope::HEADER_BYTES + envelope::HYBRID_CT_BYTES + 42] ^= 0x04;
+        let rc_bad = envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &t_sk[..], &bad, aad, &mut out);
+        assert_eq!(rc_bad, envelope::ERR_AUTH_FAILED);
+        assert!(out.iter().all(|&b| b == 0));
+
+        // Suite 4: Zero-Ring / Zero-EC Pure Unstructured FrodoKEM-1344-SHAKE (single-shot + APQS stream)
+        let mut f_pk = Box::new([0u8; frodokem1344::PK_BYTES]);
+        let mut f_sk = Box::new([0u8; frodokem1344::SK_BYTES]);
+        frodokem1344::keygen_internal(&[0x3Cu8; frodokem1344::KEYGEN_RAND_BYTES], &mut f_pk, &mut f_sk);
+        let n4 = envelope::vault_seal(envelope::SUITE_PURE_FRODOKEM1344, &f_pk[..], msg, aad, &[0xC3u8; 64], &mut env);
+        assert!(n4 > 0);
+        let dec4 = envelope::vault_open(envelope::SUITE_PURE_FRODOKEM1344, &f_sk[..], &env[..n4 as usize], aad, &mut out);
+        assert_eq!(dec4 as usize, msg.len());
+        assert_eq!(&out[..msg.len()], msg);
+
+        // APQS streaming with Suite 4
+        let mut sealer = envelope::StreamCipher::new_inactive();
+        let mut opener = envelope::StreamCipher::new_inactive();
+        let mut hdr = vec![0u8; envelope::STREAM_FRODO_HEADER_BYTES];
+        let hlen = sealer.init_seal(envelope::SUITE_PURE_FRODOKEM1344, &f_pk[..], aad, &[0x71u8; 64], &mut hdr);
+        assert_eq!(hlen as usize, envelope::STREAM_FRODO_HEADER_BYTES);
+        let mut c1 = vec![0u8; 64];
+        let mut c2 = vec![0u8; 64];
+        let l1 = sealer.seal_chunk(b"chunk-one-", false, &mut c1);
+        let l2 = sealer.seal_chunk(b"chunk-two!", true, &mut c2);
+        assert!(l1 > 0 && l2 > 0);
+        assert_eq!(opener.init_open(envelope::SUITE_PURE_FRODOKEM1344, &f_sk[..], &hdr, aad), 0);
+        let mut p1 = vec![0u8; 32];
+        let mut p2 = vec![0u8; 32];
+        let pl1 = opener.open_chunk(&c1[..l1 as usize], false, &mut p1);
+        let pl2 = opener.open_chunk(&c2[..l2 as usize], true, &mut p2);
+        assert_eq!(&p1[..pl1 as usize], b"chunk-one-");
+        assert_eq!(&p2[..pl2 as usize], b"chunk-two!");
+    }
+
+    #[test]
+    fn test_triple_hybrid_rejects_tamper_in_every_component_and_suite_confusion() {
+        let mut pk = Box::new([0u8; envelope::TRIPLE_PK_BYTES]);
+        let mut sk = Box::new([0u8; envelope::TRIPLE_SK_BYTES]);
+        envelope::triple_keygen_internal(&[0x17u8; envelope::TRIPLE_SEED_BYTES], &mut pk, &mut sk);
+        let msg = b"every component is bound into the derived key";
+        let mut env = vec![0u8; envelope::TRIPLE_CT_BYTES + 256];
+        let n = envelope::vault_seal(envelope::SUITE_TRIPLE_HYBRID, &pk[..], msg, b"aad", &[0x29u8; 64], &mut env);
+        assert!(n > 0);
+        let env = &env[..n as usize];
+        let mut out = vec![0xEEu8; 128];
+
+        // One flipped bit in the X25519 share, the ML-KEM ciphertext, the FrodoKEM ciphertext,
+        // the AEAD body, the GCM tag and the commitment tag must each be rejected identically.
+        let offsets = [
+            envelope::HEADER_BYTES + 3,
+            envelope::HEADER_BYTES + 32 + 500,
+            envelope::HEADER_BYTES + envelope::HYBRID_CT_BYTES + 9_000,
+            envelope::HEADER_BYTES + envelope::TRIPLE_CT_BYTES + 1,
+            env.len() - envelope::COMMIT_TAG_BYTES - 1,
+            env.len() - 1,
+        ];
+        for &off in &offsets {
+            let mut bad = env.to_vec();
+            bad[off] ^= 0x80;
+            let rc = envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &sk[..], &bad, b"aad", &mut out);
+            assert_eq!(rc, envelope::ERR_AUTH_FAILED, "tamper at offset {off} not rejected");
+            assert!(out.iter().all(|&b| b == 0), "output not wiped after tamper at {off}");
+            out.fill(0xEE);
+        }
+
+        // The suite byte is authenticated: an envelope cannot be reinterpreted as another suite.
+        let mut relabelled = env.to_vec();
+        relabelled[5] = envelope::SUITE_PURE_FRODOKEM1344;
+        assert!(envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &sk[..], &relabelled, b"aad", &mut out) < 0);
+        assert!(envelope::vault_open(envelope::SUITE_HYBRID_X25519_MLKEM1024, &sk[..], env, b"aad", &mut out) < 0);
+        assert!(envelope::vault_open(0, &sk[..], env, b"aad", &mut out) < 0);
+        assert!(envelope::vault_open(5, &sk[..], env, b"aad", &mut out) < 0);
+
+        // Wrong associated data and a different recipient key are rejected.
+        assert_eq!(
+            envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &sk[..], env, b"AAD", &mut out),
+            envelope::ERR_AUTH_FAILED
+        );
+        let mut pk2 = Box::new([0u8; envelope::TRIPLE_PK_BYTES]);
+        let mut sk2 = Box::new([0u8; envelope::TRIPLE_SK_BYTES]);
+        envelope::triple_keygen_internal(&[0x18u8; envelope::TRIPLE_SEED_BYTES], &mut pk2, &mut sk2);
+        assert_eq!(
+            envelope::vault_open(envelope::SUITE_TRIPLE_HYBRID, &sk2[..], env, b"aad", &mut out),
+            envelope::ERR_AUTH_FAILED
+        );
+
+        // Sealing is deterministic in (key, message, aad, randomness) and sensitive to the randomness.
+        let mut env_b = vec![0u8; envelope::TRIPLE_CT_BYTES + 256];
+        let mut env_c = vec![0u8; envelope::TRIPLE_CT_BYTES + 256];
+        let nb = envelope::vault_seal(envelope::SUITE_TRIPLE_HYBRID, &pk[..], msg, b"aad", &[0x29u8; 64], &mut env_b);
+        let nc = envelope::vault_seal(envelope::SUITE_TRIPLE_HYBRID, &pk[..], msg, b"aad", &[0x2Au8; 64], &mut env_c);
+        assert_eq!(&env_b[..nb as usize], env);
+        assert_ne!(&env_c[..nc as usize], env);
+    }
+
+    #[test]
+    fn test_frodokem1344_building_blocks() {
+        // Sampler: every 16-bit input maps into [-6, 6], and the sign bit mirrors the magnitude.
+        let mut r: u32 = 0;
+        while r <= 0xFFFF {
+            let s = frodokem1344::frodo_sample(r as u16) as i16;
+            assert!((-6..=6).contains(&s));
+            let mirrored = frodokem1344::frodo_sample((r as u16) ^ 1) as i16;
+            assert_eq!(s, -mirrored);
+            r += 1;
+        }
+        // Encode / decode tolerates every error strictly inside the rounding interval.
+        for m in 0u8..16 {
+            for e in [-2048i32, -1, 0, 1, 2047] {
+                let noisy = frodokem1344::encode_nibble(m).wrapping_add(e as u16);
+                assert_eq!(frodokem1344::decode_nibble(noisy), m);
+            }
+            let just_outside = frodokem1344::encode_nibble(m).wrapping_add(2048);
+            assert_ne!(frodokem1344::decode_nibble(just_outside), m);
+        }
+        // Pack / unpack are inverse and big-endian.
+        let words = [0x0102u16, 0xFFFE, 0x8000, 0x0001];
+        let mut bytes = [0u8; 8];
+        frodokem1344::frodo_pack(&mut bytes, &words);
+        assert_eq!(bytes, [0x01, 0x02, 0xFF, 0xFE, 0x80, 0x00, 0x00, 0x01]);
+        let mut back = [0u16; 4];
+        frodokem1344::frodo_unpack(&mut back, &bytes);
+        assert_eq!(back, words);
+    }
+
+    #[cfg(feature = "ffi")]
+    #[test]
+    fn test_ffi_slots_hold_suite_3_and_4_keys() {
+        let pt = b"sealed to an opaque slot";
+        let mut dec = [0u8; 64];
+        for &(suite, seed_len, pk_len) in &[
+            (envelope::SUITE_TRIPLE_HYBRID, envelope::TRIPLE_SEED_BYTES, envelope::TRIPLE_PK_BYTES),
+            (envelope::SUITE_PURE_FRODOKEM1344, frodokem1344::KEYGEN_RAND_BYTES, frodokem1344::PK_BYTES),
+        ] {
+            let seed = vec![0x61u8; seed_len];
+            let mut pk = vec![0u8; pk_len];
+            // A seed of the wrong length is refused before anything is written.
+            assert_eq!(wasm_slot_keygen_vault_v2(3, suite, seed.as_ptr(), 96, pk.as_mut_ptr(), pk.len()), -1);
+            assert_eq!(
+                wasm_slot_keygen_vault_v2(3, suite, seed.as_ptr(), seed.len(), pk.as_mut_ptr(), pk.len()),
+                pk_len as i32
+            );
+            let mut env = vec![0u8; envelope::TRIPLE_CT_BYTES + 256];
+            let n = envelope::vault_seal(suite, &pk, pt, b"ctx", &[0x52u8; 64], &mut env);
+            assert!(n > 0);
+            assert_eq!(
+                wasm_slot_vault_open(3, suite, env.as_ptr(), n as usize, b"ctx".as_ptr(), 3, dec.as_mut_ptr(), dec.len()),
+                pt.len() as i32
+            );
+            assert_eq!(&dec[..pt.len()], pt);
+            // A slot only opens envelopes of the suite it was generated for.
+            let other = if suite == envelope::SUITE_TRIPLE_HYBRID {
+                envelope::SUITE_PURE_FRODOKEM1344
+            } else {
+                envelope::SUITE_TRIPLE_HYBRID
+            };
+            assert_eq!(
+                wasm_slot_vault_open(3, other, env.as_ptr(), n as usize, b"ctx".as_ptr(), 3, dec.as_mut_ptr(), dec.len()),
+                ERR_INVALID_SLOT
+            );
+            assert_eq!(wasm_slot_destroy(3), 0);
+            assert_eq!(
+                wasm_slot_vault_open(3, suite, env.as_ptr(), n as usize, b"ctx".as_ptr(), 3, dec.as_mut_ptr(), dec.len()),
+                ERR_INVALID_SLOT
+            );
+        }
     }
 
     #[test]

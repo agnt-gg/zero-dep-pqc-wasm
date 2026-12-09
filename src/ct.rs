@@ -8,6 +8,31 @@ use core::hint::black_box;
 use core::ptr::write_volatile;
 use core::sync::atomic::{compiler_fence, Ordering};
 
+#[cfg(feature = "ctgrind")]
+extern "C" {
+    /// Supplied by the taint-tracking harness; marks `len` bytes at `ptr` as public.
+    fn pqc_ctgrind_declassify(ptr: *mut u8, len: usize);
+}
+
+/// Marks an accept/reject verdict as public and returns it unchanged.
+///
+/// Compiles to nothing in normal builds. With `--features ctgrind` it calls the harness hook so
+/// that a taint tracker permits control flow to depend on this one value. Each call site is a
+/// deliberate release of a single verdict that the caller's return code reveals anyway.
+#[inline(always)]
+pub fn declassify_u8(v: u8) -> u8 {
+    #[cfg(feature = "ctgrind")]
+    {
+        let mut x = v;
+        unsafe { pqc_ctgrind_declassify(&mut x as *mut u8, 1) };
+        x
+    }
+    #[cfg(not(feature = "ctgrind"))]
+    {
+        v
+    }
+}
+
 /// Compiler optimization barrier for a `u8` mask/value.
 #[inline(always)]
 pub fn ct_barrier_u8(x: u8) -> u8 {

@@ -817,10 +817,8 @@ fn sign_from_mu(sk: &[u8; SK_BYTES], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u
     }
     ct_zeroize(&mut k_seed);
 
-    // Precompute A_hat once (K*L = 56 polys = 56 KB on stack; or stream per attempt —
-    // streaming keeps stack < 24 KB for WASM, OR cache in static? Even better: compute A_hat
-    // row-by-row in a 7-poly scratch or cache — wait: 56 * 1024 B = 57 KB fits comfortably
-    // in WASM's 1 MB default stack AND makes signing ~5x faster!)
+    // Expand A_hat once per signature (K*L = 56 polynomials, about 57 KB of stack) rather than
+    // once per rejection-loop attempt.
     let mut a_hat = [[[0i32; N]; L]; K];
     i = 0;
     while i < K {

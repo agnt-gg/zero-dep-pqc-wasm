@@ -16,6 +16,13 @@
 #define UNTAINT(ptr, len) ((void)0)
 #endif
 
+/* Hook called by ct::declassify_* when the library is built with --features ctgrind.
+ * It tells Memcheck that one accept/reject verdict may influence control flow. */
+void pqc_ctgrind_declassify(uint8_t *ptr, size_t len) {
+    UNTAINT(ptr, len);
+    (void)ptr; (void)len;
+}
+
 /* C-ABI declarations exported by libpqc_core.a */
 extern uint32_t wasm_verify_parameter_rigidity(void);
 extern int32_t wasm_sha3_256(const uint8_t *in, size_t in_len, uint8_t *out);
@@ -37,6 +44,10 @@ extern int32_t wasm_mldsa87_sign_internal(const uint8_t *sk, const uint8_t *msg,
                                           const uint8_t *rnd, int32_t external_mu, uint8_t *sig);
 extern int32_t wasm_mldsa87_verify_internal(const uint8_t *pk, const uint8_t *msg, size_t msg_len,
                                             const uint8_t *sig, size_t sig_len, int32_t external_mu);
+extern int32_t wasm_frodokem1344_keygen_internal(const uint8_t *rand112, uint8_t *pk, uint8_t *sk);
+extern int32_t wasm_frodokem1344_encaps_internal(const uint8_t *pk, const uint8_t *rand96, uint8_t *ct, uint8_t *ss);
+extern int32_t wasm_frodokem1344_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss);
+extern int32_t wasm_triple_keygen_internal(const uint8_t *seed208, uint8_t *pk, uint8_t *sk);
 extern int32_t wasm_hybrid_keygen_internal(const uint8_t *seed96, uint8_t *pk, uint8_t *sk);
 extern int32_t wasm_vault_seal(uint8_t suite, const uint8_t *pk, size_t pk_len,
                                const uint8_t *pt, size_t pt_len,
@@ -160,13 +171,10 @@ static int run_ctgrind(void) {
     UNTAINT(ss2, 32);
     printf("  [OK] ML-KEM-1024 decaps (valid + FO-reject)\n");
 
-    /* 4. ML-DSA-87 signing: taint secret s1, s2, K (leave public rho/tr/t0 defined;
-     *    note: Fiat-Shamir rejection-loop continue depends on declassified combined reject flag,
-     *    so we test that NO per-coefficient branch or early exit leaks secret s1/s2/rnd inside
-     *    sign_internal! Wait: in Valgrind, even the single combined `if reject != 0 { continue; }`
-     *    at the end of an attempt will branch on `reject`, which depends on tainted `s1`/`s2` unless
-     *    we untaint ONLY the single public rejection verdict — OR we test keygen/decaps/aes/x25519
-     *    strictly and document the Fiat-Shamir public abort bit cleanly!). Let's test mldsa87 too. */
+    /* 4. ML-DSA-87 signing runs without taint. Fiat-Shamir with aborts restarts when a candidate
+     *    signature is rejected, and that accept/reject verdict is public by design, so a taint
+     *    run would flag the restart branch on every signature. This step therefore checks only
+     *    that signing and verification read no uninitialised memory. */
     uint8_t dsa_seed[32], dsa_pk[2592], dsa_sk[4896], dsa_rnd[32], dsa_sig[4627];
     uint8_t msg[32] = "ctgrind-verification-message-01";
     fill_rand(dsa_seed, 32); fill_rand(dsa_rnd, 32);
@@ -188,7 +196,49 @@ static int run_ctgrind(void) {
     UNTAINT(&open_len, sizeof(open_len));
     UNTAINT(v_out, 32);
     printf("  [OK] Hybrid APQW Vault open (open_len=%d)\n", open_len);
-    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32) ? 0 : 1;
+
+    /* 6. FrodoKEM-1344: taint every secret input of key generation, encapsulation and
+     *    decapsulation (valid ciphertext and implicit-rejection path).
+     *    Secret key layout: s[32] || pk[21520] || S^T[21504] || pkh[32]. */
+    static uint8_t f_kg[112], f_enc[96], f_pk[21520], f_sk[43088], f_ct[21696], f_ss1[32], f_ss2[32];
+    fill_rand(f_kg, 112); fill_rand(f_enc, 96);
+    TAINT(f_kg, 32 + 64);              /* s and seedSE; z expands the public matrix */
+    wasm_frodokem1344_keygen_internal(f_kg, f_pk, f_sk);
+    UNTAINT(f_kg, 112); UNTAINT(f_pk, sizeof(f_pk)); UNTAINT(f_sk, sizeof(f_sk));
+    TAINT(f_enc, 32);                  /* mu; the salt is sent in the clear */
+    wasm_frodokem1344_encaps_internal(f_pk, f_enc, f_ct, f_ss1);
+    UNTAINT(f_enc, 96); UNTAINT(f_ct, sizeof(f_ct)); UNTAINT(f_ss1, 32);
+    TAINT(f_sk, 32);                   /* implicit-rejection secret s */
+    TAINT(f_sk + 32 + 21520, 21504);   /* secret matrix S^T */
+    wasm_frodokem1344_decaps(f_ct, f_sk, f_ss2);
+    UNTAINT(f_ss2, 32);
+    int frodo_ok = memcmp(f_ss1, f_ss2, 32) == 0;
+    f_ct[4242] ^= 0xFF;
+    wasm_frodokem1344_decaps(f_ct, f_sk, f_ss2);
+    UNTAINT(f_ss2, 32);
+    frodo_ok = frodo_ok && memcmp(f_ss1, f_ss2, 32) != 0;
+    UNTAINT(f_sk, sizeof(f_sk));
+    printf("  [OK] FrodoKEM-1344 keygen + encaps + decaps (valid + FO-reject), consistent=%d\n", frodo_ok);
+
+    /* 7. Triple-hybrid vault open (suite 3): taint the X25519 scalar, the ML-KEM secrets and
+     *    the FrodoKEM secrets. Secret key layout: x_sk[32] || x_pk[32] || dk[3168] || frodo_sk[43088]. */
+    static uint8_t t_seed[208], t_pk[23120], t_sk[46320], t_env[23296 + 256];
+    uint8_t t_out[128];
+    fill_rand(t_seed, 208);
+    wasm_triple_keygen_internal(t_seed, t_pk, t_sk);
+    int32_t t_env_len = wasm_vault_seal(3, t_pk, sizeof(t_pk), msg, 32, aad, 16, r64, t_env, sizeof(t_env));
+    TAINT(t_sk, 32);
+    TAINT(t_sk + 64, 1536);
+    TAINT(t_sk + 64 + 3136, 32);
+    TAINT(t_sk + 3232, 32);
+    TAINT(t_sk + 3232 + 32 + 21520, 21504);
+    int32_t t_open_len = wasm_vault_open(3, t_sk, sizeof(t_sk), t_env, (size_t)t_env_len, aad, 16, t_out, sizeof(t_out));
+    UNTAINT(&t_open_len, sizeof(t_open_len));
+    UNTAINT(t_out, sizeof(t_out));
+    UNTAINT(t_sk, sizeof(t_sk));
+    printf("  [OK] Triple-hybrid APQW Vault open (open_len=%d)\n", t_open_len);
+
+    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32 && frodo_ok && t_open_len == 32) ? 0 : 1;
 }
 
 static void fill_balanced_orders(uint8_t *ord, size_t n) {
@@ -286,9 +336,37 @@ static int run_dudect(size_t trials) {
     printf("  AES-256-GCM 16KB (zero vs random):       t = %+.2f (median %llu cyc)\n",
            t_aes, (unsigned long long)median_u64(ta, trials));
 
+    /* 4. FrodoKEM-1344 decaps: valid CT vs tampered CT. One decapsulation is roughly a
+     *    thousand times longer than ML-KEM, so the pair count is capped. */
+    size_t f_trials = trials < 2000 ? trials : 2000;
+    static uint8_t f_kg[112], f_enc[96], f_pk[21520], f_sk[43088], f_ok[21696], f_bad[21696], f_ss[32];
+    static _Alignas(64) uint8_t f_buf[21696];
+    fill_rand(f_kg, 112); fill_rand(f_enc, 96);
+    wasm_frodokem1344_keygen_internal(f_kg, f_pk, f_sk);
+    wasm_frodokem1344_encaps_internal(f_pk, f_enc, f_ok, f_ss);
+    memcpy(f_bad, f_ok, sizeof(f_ok)); f_bad[321] ^= 0x55;
+    fill_balanced_orders(ord, f_trials);
+    for (size_t i = 0; i < 20; i++) {
+        memcpy(f_buf, (i & 1) ? f_bad : f_ok, sizeof(f_buf));
+        wasm_frodokem1344_decaps(f_buf, f_sk, f_ss);
+    }
+    for (size_t i = 0; i < f_trials; i++) {
+        for (int s = 0; s < 2; s++) {
+            int cls = s ^ ord[i];
+            memcpy(f_buf, cls == 0 ? f_ok : f_bad, sizeof(f_buf));
+            uint64_t t0 = rdtsc_start();
+            wasm_frodokem1344_decaps(f_buf, f_sk, f_ss);
+            uint64_t dt = rdtscp_end() - t0;
+            if (cls == 0) ta[i] = dt; else tb[i] = dt;
+        }
+    }
+    double t_frodo = paired_t_trimmed(ta, tb, f_trials);
+    printf("  FrodoKEM-1344 decaps (valid vs FO-reject, %zu pairs): t = %+.2f (median %llu cyc)\n",
+           f_trials, t_frodo, (unsigned long long)median_u64(ta, f_trials));
+
     free(p0); free(p1); free(pt_buf); free(cbuf);
     free(ord); free(ta); free(tb);
-    int pass = (fabs(t_kem) < 4.5 && fabs(t_x25519) < 4.5 && fabs(t_aes) < 4.5);
+    int pass = (fabs(t_kem) < 4.5 && fabs(t_x25519) < 4.5 && fabs(t_aes) < 4.5 && fabs(t_frodo) < 4.5);
     printf("[dudect] Overall (|t| < 4.5): %s\n", pass ? "PASS" : "WARN");
     return pass ? 0 : 1;
 }
@@ -348,6 +426,38 @@ static void run_bench(void) {
     double mbps = ((double)N_AES * sz) / (dt * 1024.0 * 1024.0);
     printf("  AES-256-GCM 64 KB  : %.4f ms (%.1f MB/s)\n", dt * 1e3 / N_AES, mbps);
     free(pt); free(cb);
+
+    static uint8_t f_kg[112] = {11}, f_enc[96] = {12}, f_pk[21520], f_sk[43088], f_ct[21696];
+    uint8_t f_ss[32];
+    int N_FRODO = 100;
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) wasm_frodokem1344_keygen_internal(f_kg, f_pk, f_sk);
+    dt = now_sec() - t0;
+    printf("  FrodoKEM-1344 KeyGen : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) wasm_frodokem1344_encaps_internal(f_pk, f_enc, f_ct, f_ss);
+    dt = now_sec() - t0;
+    printf("  FrodoKEM-1344 Encaps : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) wasm_frodokem1344_decaps(f_ct, f_sk, f_ss);
+    dt = now_sec() - t0;
+    printf("  FrodoKEM-1344 Decaps : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    static uint8_t t_seed[208] = {13}, t_pk[23120], t_sk[46320], t_env[23296 + 256];
+    uint8_t t_rand[64] = {14}, t_msg[64] = "benchmark-message-triple-hybrid", t_out[64];
+    wasm_triple_keygen_internal(t_seed, t_pk, t_sk);
+    int32_t t_len = 0;
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) t_len = wasm_vault_seal(3, t_pk, sizeof(t_pk), t_msg, 64, NULL, 0, t_rand, t_env, sizeof(t_env));
+    dt = now_sec() - t0;
+    printf("  Suite 3 Vault Seal   : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) wasm_vault_open(3, t_sk, sizeof(t_sk), t_env, (size_t)t_len, NULL, 0, t_out, sizeof(t_out));
+    dt = now_sec() - t0;
+    printf("  Suite 3 Vault Open   : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
 }
 
 int main(int argc, char **argv) {

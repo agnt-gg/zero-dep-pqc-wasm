@@ -1,18 +1,26 @@
-//! Nothing-Up-My-Sleeve Parameter Rigidity Verifier.
+//! Parameter self-audit.
 //!
-//! Proves mathematically at runtime (and in CI) that zero opaque or backdoorable
-//! elliptic-curve seeds, trapdoor polynomials, or unverified S-box / round tables
-//! exist anywhere in this module.
+//! Recomputes the constants this crate depends on and compares them with the values the code
+//! actually uses. Pillars marked *derived* rebuild a table from its defining formula. Pillars
+//! marked *checked* confirm that parameters are mutually consistent and that the implementation
+//! reproduces a published reference result; the reasoning behind those parameter choices lives
+//! in the cited specifications, and the full input ranges are covered by the Lean and Kani proofs.
 //!
 //! Bitmask returned by `verify_parameter_rigidity()`:
-//! - bit 0 (0x01): All 24 Keccak-f[1600] round constants match the FIPS 202 LFSR (x^8+x^6+x^5+x^4+1).
-//! - bit 1 (0x02): All 256 Boyar-Peralta bitsliced AES S-box outputs match GF(2^8) inversion mod (x^8+x^4+x^3+x+1) + affine 0x63.
-//! - bit 2 (0x04): Curve25519 rigid parameter A = 486662, a24 = (A-2)/4 = 121665, prime p = 2^255 - 19 (no NIST P-curves).
-//! - bit 3 (0x08): ML-KEM-1024 minimal NTT prime q = 3329 = 13*2^8 + 1 and all 128 NTT zetas match 17^br7(i) mod 3329.
-//! - bit 4 (0x10): ML-DSA-87 minimal NTT prime q = 8380417 = 2^23 - 2^13 + 1 and all 256 NTT zetas match 1753^br8(i) mod 8380417.
-//! - bit 5 (0x20): SLH-DSA-SHAKE-256s hash-only signature scheme present (zero polynomials, zero elliptic curves).
+//! - bit 0 (0x01), derived: all 24 Keccak-f[1600] round constants from the LFSR x^8+x^6+x^5+x^4+1.
+//! - bit 1 (0x02), derived: all 256 outputs of the bitsliced AES S-box against GF(2^8) inversion
+//!   mod x^8+x^4+x^3+x+1 followed by the affine map.
+//! - bit 2 (0x04), checked: Curve25519 A = 486662 with a24 = (A-2)/4 = 121665, and the ladder
+//!   reproduces the RFC 7748 section 5.2 test vector (which fixes p = 2^255 - 19, A and the
+//!   clamping rule together).
+//! - bit 3 (0x08), derived: ML-KEM q = 3329 and all 128 NTT constants as 17^br7(i) mod q.
+//! - bit 4 (0x10), derived: ML-DSA q = 8380417 and all 256 NTT constants as 1753^br8(i) mod q.
+//! - bit 5 (0x20), checked: SLH-DSA-SHAKE-256s parameter set (n, h, d, a, k) and signature size.
+//! - bit 6 (0x40), checked: FrodoKEM-1344 sizes from (n, nbar, log q, B), the error table's
+//!   ordering and saturation, the sampler at its extreme inputs, and the decode margin at its
+//!   boundaries for all 16 nibbles.
 //!
-//! Complete pass = 0x3F.
+//! Complete pass = 0x7F.
 
 use crate::keccak::{compute_keccak_rc, KECCAK_RC};
 
@@ -88,10 +96,35 @@ fn check_bitsliced_aes_sbox() -> bool {
     true
 }
 
+/// RFC 7748 section 5.2, first X25519 test vector.
+const RFC7748_SCALAR: [u8; 32] = [
+    0xa5, 0x46, 0xe3, 0x6b, 0xf0, 0x52, 0x7c, 0x9d, 0x3b, 0x16, 0x15, 0x4b, 0x82, 0x46, 0x5e, 0xdd,
+    0x62, 0x14, 0x4c, 0x0a, 0xc1, 0xfc, 0x5a, 0x18, 0x50, 0x6a, 0x22, 0x44, 0xba, 0x44, 0x9a, 0xc4,
+];
+const RFC7748_U: [u8; 32] = [
+    0xe6, 0xdb, 0x68, 0x67, 0x58, 0x30, 0x30, 0xdb, 0x35, 0x94, 0xc1, 0xa4, 0x24, 0xb1, 0x5f, 0x7c,
+    0x72, 0x66, 0x24, 0xec, 0x26, 0xb3, 0x35, 0x3b, 0x10, 0xa9, 0x03, 0xa6, 0xd0, 0xab, 0x1c, 0x4c,
+];
+const RFC7748_OUT: [u8; 32] = [
+    0xc3, 0xda, 0x55, 0x37, 0x9d, 0xe9, 0xc6, 0x90, 0x8e, 0x94, 0xea, 0x4d, 0xf2, 0x8d, 0x08, 0x4f,
+    0x32, 0xec, 0xcf, 0x03, 0x49, 0x1c, 0x71, 0xf7, 0x54, 0xb4, 0x07, 0x55, 0x77, 0xa2, 0x85, 0x52,
+];
+
 fn check_curve25519_rigidity() -> bool {
-    crate::x25519::CURVE25519_A == 486_662
-        && crate::x25519::CURVE25519_A24 == 121_665
-        && (crate::x25519::CURVE25519_A24 * 4 + 2 == crate::x25519::CURVE25519_A)
+    if crate::x25519::CURVE25519_A != 486_662
+        || crate::x25519::CURVE25519_A24 != 121_665
+        || crate::x25519::CURVE25519_A24 * 4 + 2 != crate::x25519::CURVE25519_A
+    {
+        return false;
+    }
+    let out = crate::x25519::x25519_scalarmult(&RFC7748_SCALAR, &RFC7748_U);
+    let mut diff = 0u8;
+    let mut i = 0;
+    while i < 32 {
+        diff |= out[i] ^ RFC7748_OUT[i];
+        i += 1;
+    }
+    diff == 0
 }
 
 fn check_mlkem1024_rigidity() -> bool {
@@ -145,6 +178,54 @@ fn check_slhdsa256s_rigidity() -> bool {
         && crate::slhdsa256s::SIG_BYTES == 29_792
 }
 
+fn check_frodokem1344_rigidity() -> bool {
+    use crate::frodokem1344::{
+        decode_nibble, encode_nibble, frodo_sample, CDF_TABLE, CT_BYTES, EXTRACTED_BITS, LOGQ, N,
+        NBAR, PK_BYTES, SK_BYTES,
+    };
+    if N != 1344
+        || NBAR != 8
+        || LOGQ != 16
+        || EXTRACTED_BITS != 4
+        || PK_BYTES != 21_520
+        || SK_BYTES != 43_088
+        || CT_BYTES != 21_696
+    {
+        return false;
+    }
+    // Verify CDF table is strictly increasing and saturates at 32767 (2^15 - 1)
+    let mut i = 1;
+    while i < CDF_TABLE.len() {
+        if CDF_TABLE[i] <= CDF_TABLE[i - 1] {
+            return false;
+        }
+        i += 1;
+    }
+    if CDF_TABLE[CDF_TABLE.len() - 1] != 32_767 {
+        return false;
+    }
+    // Verify constant-time CDT sampler stays in [-6, +6] and is sign-symmetric on boundaries
+    let s0 = frodo_sample(0) as i16;
+    let s_max_pos = frodo_sample(0xFFFE) as i16;
+    let s_max_neg = frodo_sample(0xFFFF) as i16;
+    if s0 != 0 || s_max_pos != 6 || s_max_neg != -6 {
+        return false;
+    }
+    // Verify FrodoKEM noise decoding margin |e| < 2048 across all 16 4-bit nibbles
+    let mut m: u8 = 0;
+    while m < 16 {
+        let base = encode_nibble(m);
+        if decode_nibble(base) != m
+            || decode_nibble(base.wrapping_add(2047)) != m
+            || decode_nibble(base.wrapping_sub(2048)) != m
+        {
+            return false;
+        }
+        m += 1;
+    }
+    true
+}
+
 pub fn verify_parameter_rigidity() -> u32 {
     let mut mask: u32 = 0;
     if check_keccak_lfsr() {
@@ -164,6 +245,9 @@ pub fn verify_parameter_rigidity() -> u32 {
     }
     if check_slhdsa256s_rigidity() {
         mask |= 0x20;
+    }
+    if check_frodokem1344_rigidity() {
+        mask |= 0x40;
     }
     mask
 }

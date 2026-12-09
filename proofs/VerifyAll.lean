@@ -2,10 +2,11 @@ import PqcCore.Rigidity
 import PqcCore.Arithmetic
 import PqcCore.Encryption
 import PqcCore.Hardening
+import PqcCore.Frodo
 
 /-!
   VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
-  Audits all 45 kernel-checked theorems across 4 proof modules.
+  Audits all 56 kernel-checked theorems across 5 proof modules.
   Every theorem depends strictly on standard Lean axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
   ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
@@ -63,3 +64,16 @@ import PqcCore.Hardening
 #print axioms PqcCore.Hardening.stream_rejects_reorder
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_symmetric
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_complete
+
+-- FrodoKEM-1344, Triple-Hybrid Sizes & KDF Domain Separation (11 theorems)
+#print axioms PqcCore.Frodo.frodo_sizes_exact
+#print axioms PqcCore.Frodo.frodo_cdf_strictly_increasing_and_saturates
+#print axioms PqcCore.Frodo.frodo_cdf_masses_cover_all_inputs
+#print axioms PqcCore.Frodo.frodo_sample_magnitude_bounded
+#print axioms PqcCore.Frodo.frodo_ct_less_than_exact
+#print axioms PqcCore.Frodo.frodo_decode_tolerates_noise
+#print axioms PqcCore.Frodo.frodo_decode_margin_tight
+#print axioms PqcCore.Frodo.frodo_pack_unpack_roundtrip
+#print axioms PqcCore.Frodo.frodo_matrix_index_in_bounds_and_injective
+#print axioms PqcCore.Frodo.triple_hybrid_sizes_exact
+#print axioms PqcCore.Frodo.kdf_domains_pairwise_distinct
