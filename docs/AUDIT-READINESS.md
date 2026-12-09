@@ -31,7 +31,7 @@ This document is written for a reviewer who has not seen the code before. It lis
 | Symbolic proofs | Kani 0.68.0 / CBMC 6.11.0, `cargo kani` | 14 / 14 harnesses on the Rust source |
 | Undefined behaviour | Miri, `cargo +nightly miri test` | 10 tests, 0 findings. The full FrodoKEM and Suite 3 and 4 tests are excluded for run time; their code contains no `unsafe`. |
 | Taint tracking | Valgrind 3.22.0, `verify/ctgrind_bench.c`, SIMD and scalar builds, `--error-exitcode=1` | 0 findings across X25519, AES-256-GCM, ML-KEM-1024 decapsulation, FrodoKEM-1344 key generation, encapsulation and decapsulation (valid and rejected), Suite 2 open and Suite 3 open |
-| Timing | Hardware cycle counters, balanced paired t-test | ML-KEM t = +0.26, X25519 t = -0.68, AES-GCM t = -0.86 (25,000 pairs each); FrodoKEM t = +0.88 (2,000 pairs); threshold 4.5 |
+| Timing | Hardware cycle counters, balanced paired t-test; 25,000 pairs each for ML-KEM, X25519 and AES-GCM, 2,000 pairs for FrodoKEM | All below the 4.5 threshold. Development machine: +0.26, -0.68, -0.86, +0.88. CI runner: -1.36, +1.85, -3.15, -0.16. The statistic varies by machine and run. |
 | Test vectors | NIST ACVP (FIPS 202, 203, 204, 205), Wycheproof, FrodoKEM reference `PQCkemKAT_43088_shake.rsp` | 386 / 386 |
 | Differential fuzzing | OpenSSL 3.0.13, cross-build comparison, adversarial envelope mutation | 68,503 / 68,503 cases |
 | WASM bytecode and memory | Call-graph audit; scan of 1,792 KB linear memory after use | 0 host imports, 0 float opcodes, 0 reachable div/rem opcodes, 0 surviving secret bytes |
