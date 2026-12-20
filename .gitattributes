@@ -4,3 +4,4 @@ dist/* linguist-generated=true
 paper/*.pdf linguist-generated=true binary
 verify/vectors/* linguist-vendored=true
 Cargo.lock linguist-generated=true
+*.sh text eol=lf

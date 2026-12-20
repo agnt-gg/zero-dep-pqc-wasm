@@ -117,14 +117,14 @@ jobs:
           test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 75
 
   proverif-and-mutation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
       - name: Build ProVerif 2.05 and verify all 10 protocol queries
         run: |
           sudo apt-get update
-          sudo apt-get install -y ocaml-nox
+          sudo apt-get install -y ocaml
           curl -fsSL https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o /tmp/pv.tar.gz
           tar -xzf /tmp/pv.tar.gz -C /tmp
           (cd /tmp/proverif2.05 && ./build -nointeract)
