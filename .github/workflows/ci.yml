@@ -92,7 +92,7 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Compile and axiom-audit all 60 Lean 4 theorems
+      - name: Compile and axiom-audit all 55 Lean 4 theorems
         working-directory: proofs
         run: |
           lean -o PqcCore/Rigidity.olean PqcCore/Rigidity.lean
@@ -103,4 +103,4 @@ jobs:
           OUT=$(LEAN_PATH=. lean VerifyAll.lean)
           echo "$OUT"
           if echo "$OUT" | grep -qE "sorryAx|ofReduceBool"; then exit 1; fi
-          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 60
+          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 55

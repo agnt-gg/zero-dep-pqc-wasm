@@ -241,7 +241,7 @@ pub fn ct_ult_u32(a: u32, b: u32) -> u32 {
 #[inline(always)]
 pub fn ct_abs_i32(x: i32) -> u32 {
     let x = ct_barrier_u32(x as u32) as i32;
-    let m = x >> 31;
+    let m = ct_barrier_u32((x >> 31) as u32) as i32;
     (x ^ m).wrapping_sub(m) as u32
 }
 

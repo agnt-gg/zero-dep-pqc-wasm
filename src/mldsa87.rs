@@ -443,7 +443,7 @@ pub(crate) fn sample_in_ball_ct_byte(b: u8, out: &mut [i32; N], idx: &mut u32, s
     let mut k = 0usize;
     while k < N {
         let eq_j = ct_eq_u32(k as u32, b32);
-        let m_j = 0u32.wrapping_sub(eq_j) as i32;
+        let m_j = ct_barrier_u32(0u32.wrapping_sub(eq_j)) as i32;
         old_j |= out[k] & m_j;
         k += 1;
     }
@@ -452,9 +452,9 @@ pub(crate) fn sample_in_ball_ct_byte(b: u8, out: &mut [i32; N], idx: &mut u32, s
     k = 0;
     while k < N {
         let eq_idx = ct_eq_u32(k as u32, cur_idx);
-        let m_idx = 0u32.wrapping_sub(eq_idx & accept) as i32;
+        let m_idx = ct_barrier_u32(0u32.wrapping_sub(eq_idx & accept)) as i32;
         let eq_j = ct_eq_u32(k as u32, b32);
-        let m_j = 0u32.wrapping_sub(eq_j & accept) as i32;
+        let m_j = ct_barrier_u32(0u32.wrapping_sub(eq_j & accept)) as i32;
         let mut v = out[k];
         v = (v & !m_idx) | (old_j & m_idx);
         v = (v & !m_j) | (sign_val & m_j);
@@ -462,7 +462,7 @@ pub(crate) fn sample_in_ball_ct_byte(b: u8, out: &mut [i32; N], idx: &mut u32, s
         k += 1;
     }
 
-    let smask = 0u64.wrapping_sub(accept as u64);
+    let smask = crate::ct::ct_barrier_u64(0u64.wrapping_sub(accept as u64));
     *signs = ((*signs >> 1) & smask) | (*signs & !smask);
     *idx = cur_idx.wrapping_add(accept);
 }
