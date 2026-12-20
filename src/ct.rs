@@ -218,13 +218,14 @@ pub fn ct_cswap_u64(swap: u64, a: &mut u64, b: &mut u64) {
 #[inline(always)]
 pub fn ct_nz_u32(x: u32) -> u32 {
     let x = ct_barrier_u32(x);
-    (x | x.wrapping_neg()) >> 31
+    let nx = ct_barrier_u32(x.wrapping_neg());
+    ct_barrier_u32((x | nx) >> 31)
 }
 
 /// Constant-time equality for u32: returns 1 if a == b, else 0.
 #[inline(always)]
 pub fn ct_eq_u32(a: u32, b: u32) -> u32 {
-    ct_nz_u32(a ^ b) ^ 1
+    ct_barrier_u32(ct_nz_u32(a ^ b) ^ 1)
 }
 
 /// Constant-time unsigned less-than: returns 1 if a < b, else 0.
@@ -233,8 +234,8 @@ pub fn ct_eq_u32(a: u32, b: u32) -> u32 {
 pub fn ct_ult_u32(a: u32, b: u32) -> u32 {
     let a = ct_barrier_u32(a);
     let b = ct_barrier_u32(b);
-    let d = a.wrapping_sub(b);
-    (((!a) & b) | (((!a) | b) & d)) >> 31
+    let d = ct_barrier_u32(a.wrapping_sub(b));
+    ct_barrier_u32((((!a) & b) | (((!a) | b) & d)) >> 31)
 }
 
 /// Constant-time absolute value for i32, returning u32 with zero branches.
