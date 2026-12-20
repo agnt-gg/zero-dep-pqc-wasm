@@ -313,7 +313,7 @@ pub mod x86 {
         ct: &mut [u8],
         tag: &mut [u8; 16],
     ) -> bool {
-        if pt.len() != ct.len() {
+        if pt.len() != ct.len() || !crate::aes_gcm::check_gcm_lengths(aad.len(), pt.len()) {
             return false;
         }
         let mut rk = aes256_key_schedule(key);
@@ -346,7 +346,8 @@ pub mod x86 {
         tag: &[u8; 16],
         pt: &mut [u8],
     ) -> bool {
-        if ct.len() != pt.len() {
+        if ct.len() != pt.len() || !crate::aes_gcm::check_gcm_lengths(aad.len(), ct.len()) {
+            ct_zeroize(pt);
             return false;
         }
         let mut rk = aes256_key_schedule(key);

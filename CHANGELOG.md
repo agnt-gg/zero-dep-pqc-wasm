@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.2.0
+
+Additive security-hardening release. All v1.0/v1.1 `APQW` v1 and `APQS` v1 envelopes and exports remain backward-compatible.
+
+### Added
+
+- **`APQW` v2 full CMT-4 envelope (`vault_seal_v2`, `vault_open_v2`, `wasm_slot_vault_open_v2`)**: identical wire overhead to v1, upgrading key commitment from CMT-1 to full CMT-4 over `header || kem_ct || len(aad) || aad || len(aead_ct) || aead_ct || gcm_tag`. Closes malicious-sender GHASH linear equivocation, upgrades payload integrity from 128-bit GHASH to 256-bit post-quantum KMAC256, eliminates the failure-stage timing split on ciphertext tampering, and enforces strict version pinning (no v1/v2 downgrade).
+- **Composite hybrid signatures (`src/hybrid_sig.rs`, `wasm_hybrid_sig_*`)**: stripping-resistant combiner for `ML-DSA-87 + SLH-DSA-SHAKE-256s` binding both public keys into a 64-byte composite digest with disjoint FIPS 204/205 contexts and verify-after-sign fault detection on ML-DSA-87.
+- **Caller-owned thread-safe streaming C ABI (`pqc_stream_*_ctx`)**: lets multi-threaded native C callers run `APQS` v1 streams without touching `static mut STREAM_STATE`.
+- **`verify/bench_wasm.mjs`**: reproducible Node.js benchmark harness measuring portable and SIMD128 WebAssembly latency/throughput across every primitive.
+- **4 new Lean 4.36.0 theorems (60 total)** covering `APQW` v2 CMT-4 binding, composite signature AND-verification, SP 800-38D AES-GCM counter non-wrap, and 21 pairwise-distinct domain labels + hybrid signature sizes.
+- **6 new Kani 0.68.0 CBMC proofs (20 total)** covering `ct_barrier_u16`/`SecretU16`, SP 800-38D GCM length limits, `SpongeDrbg::reseed` minimum entropy enforcement, ML-KEM `validate_ek` 12-bit coefficient checks, ML-DSA `use_hint(make_hint(z, r), r) == HighBits(r + z)`, and `APQW` v2 version pinning.
+- 2,000 new `APQW` v2 differential + tamper fuzz cases in `verify/diff_fuzz.py` (**70,503 total**) and `APQW` v2 Valgrind taint coverage in `verify/ctgrind_bench.c`.
+
+### Fixed & Hardened
+
+- **Fixed dead-store-eliminated wipe in `Ghash::drop` (`src/aes_gcm.rs`)**: `Ghash` now stores `[h_hi, h_lo, y_hi, y_lo]` in a contiguous `[u64; 4]` array and volatile-zeroizes `self.state` directly on drop.
+- **Enforced NIST SP 800-38D AES-256-GCM length limits (`2^36 - 32` B plaintext, `2^61 - 1` B AAD)** in both scalar and AES-NI paths, preventing 32-bit GCTR counter wrap onto `J0` on 64-bit native builds.
+- **Guarded `usize as i32` return length casts** in `src/envelope.rs` against negative truncation on 64-bit targets.
+- **Enforced minimum 32-byte entropy in `SpongeDrbg::reseed`** (rejecting shorter inputs without marking the DRBG seeded).
+- **Integrated `src/secret.rs` wrappers (`SecretBuf`, `SecretU16/U32/U64`, `SecretI32`, `Choice`) and `ct_barrier_*` fences** into `aes_gcm.rs`, `frodokem1344.rs`, `mlkem1024.rs`, `mldsa87.rs`, `x25519.rs`, and `envelope.rs`.
+- **Halved `frodokem1344::decapsulate` peak stack footprint** (~135 KB → ~65 KB) via scoped `s_t` and reused scratch matrix allocation.
+- **Separated `expand_seal_rand` domain strings** across `APQW` v1, `APQS` v1, and `APQW` v2.
+
 ## 1.1.1
 
 - The Curve25519 audit pillar compares its result with `ct::ct_eq`. With rustc 1.97.1 (LLVM 22.1.6) and `+simd128`, the hand-written comparison loop used in 1.1.0 was compiled incorrectly, so `verifyParameterRigidity()` returned `0x7b` in the SIMD128 build. X25519 itself and every other operation were correct in both builds; the portable build was unaffected.

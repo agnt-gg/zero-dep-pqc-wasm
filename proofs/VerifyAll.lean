@@ -6,7 +6,7 @@ import PqcCore.Frodo
 
 /-!
   VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
-  Audits all 56 kernel-checked theorems across 5 proof modules.
+  Audits all 60 kernel-checked theorems across 5 proof modules.
   Every theorem depends strictly on standard Lean axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
   ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
@@ -37,7 +37,7 @@ import PqcCore.Frodo
 #print axioms PqcCore.Arithmetic.mldsa_montgomery_congruence
 #print axioms PqcCore.Arithmetic.mldsa_power2round_exact
 
--- Encryption & Vault (12 theorems)
+-- Encryption & Vault (14 theorems)
 #print axioms PqcCore.Encryption.ct_eq_iff
 #print axioms PqcCore.Encryption.ct_select_bytes_true
 #print axioms PqcCore.Encryption.ct_select_bytes_false
@@ -50,8 +50,10 @@ import PqcCore.Frodo
 #print axioms PqcCore.Encryption.vault_seal_open_roundtrip
 #print axioms PqcCore.Encryption.vault_rejects_suite_mismatch
 #print axioms PqcCore.Encryption.vault_key_commitment_binding
+#print axioms PqcCore.Encryption.vault_v2_cmt4_binding
+#print axioms PqcCore.Encryption.hybrid_sig_requires_both_components
 
--- Hardening, X25519 5-Limb, NTT Inversion, APQS Streaming & FFI (12 theorems)
+-- Hardening, X25519 5-Limb, NTT Inversion, APQS Streaming, GCM Bounds & FFI (13 theorems)
 #print axioms PqcCore.Hardening.x25519_p4_bias_exact
 #print axioms PqcCore.Hardening.x25519_sub_no_underflow
 #print axioms PqcCore.Hardening.x25519_carry_wrap_congruence
@@ -64,8 +66,9 @@ import PqcCore.Frodo
 #print axioms PqcCore.Hardening.stream_rejects_reorder
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_symmetric
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_complete
+#print axioms PqcCore.Hardening.aes_gcm_counter_no_wrap
 
--- FrodoKEM-1344, Triple-Hybrid Sizes & KDF Domain Separation (11 theorems)
+-- FrodoKEM-1344, Triple-Hybrid Sizes, Composite Signatures & Domain Separation (12 theorems)
 #print axioms PqcCore.Frodo.frodo_sizes_exact
 #print axioms PqcCore.Frodo.frodo_cdf_strictly_increasing_and_saturates
 #print axioms PqcCore.Frodo.frodo_cdf_masses_cover_all_inputs
@@ -77,3 +80,4 @@ import PqcCore.Frodo
 #print axioms PqcCore.Frodo.frodo_matrix_index_in_bounds_and_injective
 #print axioms PqcCore.Frodo.triple_hybrid_sizes_exact
 #print axioms PqcCore.Frodo.kdf_domains_pairwise_distinct
+#print axioms PqcCore.Frodo.hybrid_sig_sizes_exact

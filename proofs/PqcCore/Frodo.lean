@@ -149,19 +149,31 @@ theorem triple_hybrid_sizes_exact :
     HEADER_BYTES + CT_BYTES + COMMIT_TAG_BYTES = 21736 := by
   decide
 
-/-- Customization strings passed to KMAC256 across both envelope formats. -/
+/-- Domain customization strings passed across APQW v1, APQS v1, APQW v2, and Composite Hybrid Signatures. -/
 def KDF_DOMAINS : List String :=
   [ "APQW-v1-PURE-KDF", "APQW-v1-HYBRID-KDF", "APQW-v1-TRIPLE-KDF", "APQW-v1-FRODO-KDF",
     "APQS-v1-PURE-KDF", "APQS-v1-HYBRID-KDF", "APQS-v1-TRIPLE-KDF", "APQS-v1-FRODO-KDF",
-    "APQW-v1-KEY-COMMIT", "APQS-v1-KEY-COMMIT", "APQW-v1-SEAL-EXPAND" ]
+    "APQW-v2-PURE-KDF", "APQW-v2-HYBRID-KDF", "APQW-v2-TRIPLE-KDF", "APQW-v2-FRODO-KDF",
+    "APQW-v1-KEY-COMMIT", "APQS-v1-KEY-COMMIT", "APQW-v2-CMT4",
+    "APQW-v1-SEAL-EXPAND", "APQS-v1-SEAL-EXPAND", "APQW-v2-SEAL-EXPAND",
+    "APQ-HYBRID-SIG-v1", "APQ-HYBRID-SIG-v1-MLDSA", "APQ-HYBRID-SIG-v1-SLHDSA" ]
 
 def allDistinct : List String → Bool
   | [] => true
   | s :: rest => !(rest.contains s) && allDistinct rest
 
-/-- Theorem 56: Every key-derivation, key-commitment and randomness-expansion call uses a
-    different customization string, so no two suites or formats share a KMAC256 domain. -/
+/-- Theorem 56: Every key-derivation, commitment, randomness-expansion, and hybrid-signature
+    domain string is pairwise distinct across all formats and suites. -/
 theorem kdf_domains_pairwise_distinct : allDistinct KDF_DOMAINS = true := by
+  decide
+
+/-- Composite Hybrid Signature (ML-DSA-87 + SLH-DSA-SHAKE-256s) key and signature sizes. -/
+def HYBRID_SIG_PK_BYTES : Nat := 2592 + 64
+def HYBRID_SIG_SK_BYTES : Nat := 4896 + 128
+def HYBRID_SIG_SIG_BYTES : Nat := 4627 + 29792
+
+theorem hybrid_sig_sizes_exact :
+    HYBRID_SIG_PK_BYTES = 2656 ∧ HYBRID_SIG_SK_BYTES = 5024 ∧ HYBRID_SIG_SIG_BYTES = 34419 := by
   decide
 
 end PqcCore.Frodo

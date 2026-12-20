@@ -323,4 +323,81 @@ theorem vault_key_commitment_binding (V : VaultSpec) (suite : Byte) (ss1 ss2 : B
     exact hCR _ _ (heq1.trans heq2.symm)
   · simp [hhdr] at h1
 
+-- ===========================================================================
+-- 5. APQW v2 Full CMT-4 Binding & Composite Hybrid Signature Soundness
+-- ===========================================================================
+
+structure VaultV2Spec where
+  gcm : GcmSpec
+  kdf : Byte → Bytes → Bytes → Bytes × Bytes × Bytes
+  cmt4Mac : Bytes → Bytes → Bytes → Bytes → Bytes → Bytes -- (commitKey, kemCt, aad, aeadCt, gcmTag) -> 32-byte tag
+
+def vaultOpenV2 (V : VaultV2Spec) (expectedSuite : Byte) (ss : Bytes) (env : VaultEnv) (aad : Bytes) : Bool × Bytes :=
+  if !(ctEq env.magic APQW_MAGIC && (env.version == 2#8) && (env.suite == expectedSuite)) then
+    (false, ctZeroize env.aeadCt)
+  else
+    let (aesKey, gcmIv, commitKey) := V.kdf expectedSuite ss env.kemCt
+    let expectedCommit := V.cmt4Mac commitKey env.kemCt aad env.aeadCt env.gcmTag
+    if !ctEq expectedCommit env.commitTag then
+      (false, ctZeroize env.aeadCt)
+    else
+      gcmDecrypt V.gcm aesKey gcmIv aad env.aeadCt env.gcmTag
+
+/--
+  APQW v2 Full CMT-4 Binding Soundness:
+  Under collision resistance of `cmt4Mac` across `(commitKey, aad, aeadCt, gcmTag)`,
+  any two valid v2 openings producing the same `commitTag` for the same `kemCt` MUST agree
+  on ALL FOUR committed components `(commitKey, aad, aeadCt, gcmTag)` — closing
+  malicious-sender GHASH equivocation as well as multi-key attacks.
+-/
+theorem vault_v2_cmt4_binding (V : VaultV2Spec) (suite : Byte) (ss1 ss2 : Bytes)
+    (env1 env2 : VaultEnv) (aad1 aad2 : Bytes)
+    (hkem : env1.kemCt = env2.kemCt)
+    (htag : env1.commitTag = env2.commitTag)
+    (hCR : ∀ k1 a1 c1 g1 k2 a2 c2 g2,
+      V.cmt4Mac k1 env1.kemCt a1 c1 g1 = V.cmt4Mac k2 env1.kemCt a2 c2 g2 →
+      k1 = k2 ∧ a1 = a2 ∧ c1 = c2 ∧ g1 = g2)
+    (h1 : (vaultOpenV2 V suite ss1 env1 aad1).1 = true)
+    (h2 : (vaultOpenV2 V suite ss2 env2 aad2).1 = true) :
+    (V.kdf suite ss1 env1.kemCt).2.2 = (V.kdf suite ss2 env2.kemCt).2.2 ∧
+    aad1 = aad2 ∧ env1.aeadCt = env2.aeadCt ∧ env1.gcmTag = env2.gcmTag := by
+  unfold vaultOpenV2 at h1 h2
+  dsimp only at h1 h2
+  by_cases hhdr1 : (ctEq env1.magic APQW_MAGIC && (env1.version == 2#8) && (env1.suite == suite)) = true
+  · by_cases hhdr2 : (ctEq env2.magic APQW_MAGIC && (env2.version == 2#8) && (env2.suite == suite)) = true
+    · simp only [hhdr1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
+      simp only [hhdr2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h2
+      have hc1 : ctEq (V.cmt4Mac (V.kdf suite ss1 env1.kemCt).2.2 env1.kemCt aad1 env1.aeadCt env1.gcmTag) env1.commitTag = true := by
+        cases h : ctEq (V.cmt4Mac (V.kdf suite ss1 env1.kemCt).2.2 env1.kemCt aad1 env1.aeadCt env1.gcmTag) env1.commitTag
+        · simp [h] at h1
+        · rfl
+      have hc2 : ctEq (V.cmt4Mac (V.kdf suite ss2 env2.kemCt).2.2 env2.kemCt aad2 env2.aeadCt env2.gcmTag) env2.commitTag = true := by
+        cases h : ctEq (V.cmt4Mac (V.kdf suite ss2 env2.kemCt).2.2 env2.kemCt aad2 env2.aeadCt env2.gcmTag) env2.commitTag
+        · simp [h] at h2
+        · rfl
+      have heq1 := (ct_eq_iff _ _).mp hc1
+      have heq2 := (ct_eq_iff _ _).mp hc2
+      rw [← hkem] at heq2 ⊢
+      rw [← htag] at heq2
+      exact hCR _ _ _ _ _ _ _ _ (heq1.trans heq2.symm)
+    · simp [hhdr2] at h2
+  · simp [hhdr1] at h1
+
+/-- Composite Hybrid Signature verification (ML-DSA-87 + SLH-DSA-SHAKE-256s):
+    accepts iff BOTH component verifiers accept the public-key-bound composite digest. -/
+def hybridSigVerify (verifyMldsa verifySlhdsa : Bytes → Bytes → Bytes → Bool)
+    (digest : Bytes → Bytes → Bytes → Bytes → Bytes)
+    (pkM pkS msg ctx sigM sigS : Bytes) : Bool :=
+  let mComp := digest pkM pkS ctx msg
+  verifyMldsa pkM mComp sigM && verifySlhdsa pkS mComp sigS
+
+theorem hybrid_sig_requires_both_components
+    (verifyMldsa verifySlhdsa : Bytes → Bytes → Bytes → Bool)
+    (digest : Bytes → Bytes → Bytes → Bytes → Bytes)
+    (pkM pkS msg ctx sigM sigS : Bytes) :
+    hybridSigVerify verifyMldsa verifySlhdsa digest pkM pkS msg ctx sigM sigS = true ↔
+    verifyMldsa pkM (digest pkM pkS ctx msg) sigM = true ∧
+    verifySlhdsa pkS (digest pkM pkS ctx msg) sigS = true := by
+  simp [hybridSigVerify]
+
 end PqcCore.Encryption

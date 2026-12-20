@@ -9,6 +9,7 @@ pub mod aes_gcm;
 pub mod ct;
 pub mod envelope;
 pub mod frodokem1344;
+pub mod hybrid_sig;
 pub mod keccak;
 pub mod mldsa87;
 pub mod mlkem1024;
@@ -907,11 +908,11 @@ pub mod ffi {
                 _ => return ERR_INVALID_PTR,
             }
         };
-        unsafe {
+        let ok = unsafe {
             let drbg = &mut *core::ptr::addr_of_mut!(GLOBAL_DRBG);
-            drbg.reseed(entropy, pers);
-        }
-        0
+            drbg.reseed(entropy, pers)
+        };
+        if ok { 0 } else { -1 }
     }
 
     #[no_mangle]
@@ -965,10 +966,8 @@ pub mod ffi {
                 _ => return ERR_INVALID_PTR,
             }
         };
-        unsafe {
-            (*state_ptr).reseed(entropy, pers);
-        }
-        0
+        let ok = unsafe { (*state_ptr).reseed(entropy, pers) };
+        if ok { 0 } else { -1 }
     }
 
     /// Generate bytes from a caller-owned `SpongeDrbg` (thread-safe when each thread owns its state).
@@ -1139,6 +1138,174 @@ pub mod ffi {
     }
 
     // -----------------------------------------------------------------------
+    // APQW v2 Single-Shot Full CMT-4 Vault Exports (256-bit PQ Payload MAC)
+    // -----------------------------------------------------------------------
+
+    #[no_mangle]
+    pub extern "C" fn wasm_vault_seal_v2(
+        suite: u8,
+        pk_ptr: *const u8,
+        pk_len: usize,
+        pt_ptr: *const u8,
+        pt_len: usize,
+        aad_ptr: *const u8,
+        aad_len: usize,
+        rand64_ptr: *const u8,
+        out_ptr: *mut u8,
+        out_cap: usize,
+    ) -> i32 {
+        let ins = [(pk_ptr, pk_len), (pt_ptr, pt_len), (aad_ptr, aad_len), (rand64_ptr, 64)];
+        if !out_disjoint(out_ptr, out_cap, &ins) {
+            return ERR_INVALID_PTR;
+        }
+        let (pk, pt, aad, rand64, out) = unsafe {
+            match (
+                as_slice(pk_ptr, pk_len),
+                as_slice(pt_ptr, pt_len),
+                as_slice(aad_ptr, aad_len),
+                as_array::<64>(rand64_ptr),
+                as_slice_mut(out_ptr, out_cap),
+            ) {
+                (Some(k), Some(p), Some(a), Some(r), Some(o)) => (k, p, a, r, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        envelope::vault_seal_v2(suite, pk, pt, aad, rand64, out)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn wasm_vault_open_v2(
+        expected_suite: u8,
+        sk_ptr: *const u8,
+        sk_len: usize,
+        env_ptr: *const u8,
+        env_len: usize,
+        aad_ptr: *const u8,
+        aad_len: usize,
+        out_ptr: *mut u8,
+        out_cap: usize,
+    ) -> i32 {
+        let ins = [(sk_ptr, sk_len), (env_ptr, env_len), (aad_ptr, aad_len)];
+        if !out_disjoint(out_ptr, out_cap, &ins) {
+            return ERR_INVALID_PTR;
+        }
+        let (sk, env, aad, out) = unsafe {
+            match (
+                as_slice(sk_ptr, sk_len),
+                as_slice(env_ptr, env_len),
+                as_slice(aad_ptr, aad_len),
+                as_slice_mut(out_ptr, out_cap),
+            ) {
+                (Some(k), Some(e), Some(a), Some(o)) => (k, e, a, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        envelope::vault_open_v2(expected_suite, sk, env, aad, out)
+    }
+
+    // -----------------------------------------------------------------------
+    // Stripping-Resistant Composite Hybrid Signatures (ML-DSA-87 + SLH-DSA-256s)
+    // -----------------------------------------------------------------------
+
+    #[no_mangle]
+    pub extern "C" fn wasm_hybrid_sig_keygen_internal(
+        seed128_ptr: *const u8,
+        pk_ptr: *mut u8,
+        sk_ptr: *mut u8,
+    ) -> i32 {
+        let ins = [(seed128_ptr, hybrid_sig::SEED_BYTES)];
+        if !out_disjoint(pk_ptr, hybrid_sig::PK_BYTES, &ins)
+            || !out_disjoint(sk_ptr, hybrid_sig::SK_BYTES, &ins)
+            || ranges_overlap(
+                pk_ptr as *const u8,
+                hybrid_sig::PK_BYTES,
+                sk_ptr as *const u8,
+                hybrid_sig::SK_BYTES,
+            )
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (seed, pk, sk) = unsafe {
+            match (
+                as_array::<{ hybrid_sig::SEED_BYTES }>(seed128_ptr),
+                as_array_mut::<{ hybrid_sig::PK_BYTES }>(pk_ptr),
+                as_array_mut::<{ hybrid_sig::SK_BYTES }>(sk_ptr),
+            ) {
+                (Some(s), Some(p), Some(k)) => (s, p, k),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        hybrid_sig::keygen_internal(seed, pk, sk);
+        0
+    }
+
+    #[no_mangle]
+    pub extern "C" fn wasm_hybrid_sig_sign(
+        pk_ptr: *const u8,
+        sk_ptr: *const u8,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        ctx_ptr: *const u8,
+        ctx_len: usize,
+        rand64_ptr: *const u8,
+        deterministic: i32,
+        sig_ptr: *mut u8,
+    ) -> i32 {
+        let ins = [
+            (pk_ptr, hybrid_sig::PK_BYTES),
+            (sk_ptr, hybrid_sig::SK_BYTES),
+            (msg_ptr, msg_len),
+            (ctx_ptr, ctx_len),
+            (rand64_ptr, hybrid_sig::SIGN_RAND_BYTES),
+        ];
+        if !out_disjoint(sig_ptr, hybrid_sig::SIG_BYTES, &ins) {
+            return ERR_INVALID_PTR;
+        }
+        let (pk, sk, msg, ctx, rand64, sig) = unsafe {
+            match (
+                as_array::<{ hybrid_sig::PK_BYTES }>(pk_ptr),
+                as_array::<{ hybrid_sig::SK_BYTES }>(sk_ptr),
+                as_slice(msg_ptr, msg_len),
+                as_slice(ctx_ptr, ctx_len),
+                as_array::<{ hybrid_sig::SIGN_RAND_BYTES }>(rand64_ptr),
+                as_array_mut::<{ hybrid_sig::SIG_BYTES }>(sig_ptr),
+            ) {
+                (Some(p), Some(k), Some(m), Some(c), Some(r), Some(s)) => (p, k, m, c, r, s),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        if hybrid_sig::sign(pk, sk, msg, ctx, rand64, deterministic != 0, sig) {
+            0
+        } else {
+            -1
+        }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn wasm_hybrid_sig_verify(
+        pk_ptr: *const u8,
+        msg_ptr: *const u8,
+        msg_len: usize,
+        ctx_ptr: *const u8,
+        ctx_len: usize,
+        sig_ptr: *const u8,
+        sig_len: usize,
+    ) -> i32 {
+        let (pk, msg, ctx, sig) = unsafe {
+            match (
+                as_array::<{ hybrid_sig::PK_BYTES }>(pk_ptr),
+                as_slice(msg_ptr, msg_len),
+                as_slice(ctx_ptr, ctx_len),
+                as_slice(sig_ptr, sig_len),
+            ) {
+                (Some(p), Some(m), Some(c), Some(s)) => (p, m, c, s),
+                _ => return 0,
+            }
+        };
+        if hybrid_sig::verify(pk, msg, ctx, sig) { 1 } else { 0 }
+    }
+
+    // -----------------------------------------------------------------------
     // APQS v1 Chunked Streaming AEAD Exports (Arbitrary File Sizes)
     // -----------------------------------------------------------------------
 
@@ -1239,6 +1406,154 @@ pub mod ffi {
     #[no_mangle]
     pub extern "C" fn wasm_stream_reset() {
         unsafe { (*core::ptr::addr_of_mut!(STREAM_STATE)).zeroize() };
+    }
+
+    /// Byte size required for a caller-owned thread-safe `StreamCipher` state.
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_state_size() -> usize {
+        core::mem::size_of::<envelope::StreamCipher>()
+    }
+
+    #[inline]
+    fn valid_stream_ctx(state_ptr: *mut envelope::StreamCipher) -> bool {
+        let align = core::mem::align_of::<envelope::StreamCipher>();
+        !state_ptr.is_null() && ((state_ptr as usize) & (align - 1)) == 0
+    }
+
+    /// Initialize a caller-owned `StreamCipher` for sealing (thread-safe on native).
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_seal_init_ctx(
+        state_ptr: *mut envelope::StreamCipher,
+        suite: u8,
+        pk_ptr: *const u8,
+        pk_len: usize,
+        aad_ptr: *const u8,
+        aad_len: usize,
+        rand64_ptr: *const u8,
+        hdr_out_ptr: *mut u8,
+        hdr_out_cap: usize,
+    ) -> i32 {
+        if !valid_stream_ctx(state_ptr) {
+            return ERR_INVALID_PTR;
+        }
+        let st_bytes = core::mem::size_of::<envelope::StreamCipher>();
+        let ins = [(pk_ptr, pk_len), (aad_ptr, aad_len), (rand64_ptr, 64)];
+        if !out_disjoint(state_ptr as *mut u8, st_bytes, &ins)
+            || !out_disjoint(hdr_out_ptr, hdr_out_cap, &ins)
+            || ranges_overlap(state_ptr as *const u8, st_bytes, hdr_out_ptr as *const u8, hdr_out_cap)
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (pk, aad, rand64, hdr_out) = unsafe {
+            match (
+                as_slice(pk_ptr, pk_len),
+                as_slice(aad_ptr, aad_len),
+                as_array::<64>(rand64_ptr),
+                as_slice_mut(hdr_out_ptr, hdr_out_cap),
+            ) {
+                (Some(k), Some(a), Some(r), Some(o)) => (k, a, r, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        unsafe { (*state_ptr).init_seal(suite, pk, aad, rand64, hdr_out) }
+    }
+
+    /// Seal one chunk using a caller-owned `StreamCipher` (thread-safe on native).
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_seal_chunk_ctx(
+        state_ptr: *mut envelope::StreamCipher,
+        pt_ptr: *const u8,
+        pt_len: usize,
+        is_final: i32,
+        out_ptr: *mut u8,
+        out_cap: usize,
+    ) -> i32 {
+        if !valid_stream_ctx(state_ptr) {
+            return ERR_INVALID_PTR;
+        }
+        let st_bytes = core::mem::size_of::<envelope::StreamCipher>();
+        if !out_disjoint(out_ptr, out_cap, &[(pt_ptr, pt_len), (state_ptr as *const u8, st_bytes)])
+            || ranges_overlap(state_ptr as *const u8, st_bytes, pt_ptr, pt_len)
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (pt, out) = unsafe {
+            match (as_slice(pt_ptr, pt_len), as_slice_mut(out_ptr, out_cap)) {
+                (Some(p), Some(o)) => (p, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        unsafe { (*state_ptr).seal_chunk(pt, is_final != 0, out) }
+    }
+
+    /// Initialize a caller-owned `StreamCipher` for opening (thread-safe on native).
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_open_init_ctx(
+        state_ptr: *mut envelope::StreamCipher,
+        expected_suite: u8,
+        sk_ptr: *const u8,
+        sk_len: usize,
+        hdr_ptr: *const u8,
+        hdr_len: usize,
+        aad_ptr: *const u8,
+        aad_len: usize,
+    ) -> i32 {
+        if !valid_stream_ctx(state_ptr) {
+            return ERR_INVALID_PTR;
+        }
+        let st_bytes = core::mem::size_of::<envelope::StreamCipher>();
+        if !out_disjoint(state_ptr as *mut u8, st_bytes, &[(sk_ptr, sk_len), (hdr_ptr, hdr_len), (aad_ptr, aad_len)]) {
+            return ERR_INVALID_PTR;
+        }
+        let (sk, hdr, aad) = unsafe {
+            match (
+                as_slice(sk_ptr, sk_len),
+                as_slice(hdr_ptr, hdr_len),
+                as_slice(aad_ptr, aad_len),
+            ) {
+                (Some(k), Some(h), Some(a)) => (k, h, a),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        unsafe { (*state_ptr).init_open(expected_suite, sk, hdr, aad) }
+    }
+
+    /// Open one chunk using a caller-owned `StreamCipher` (thread-safe on native).
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_open_chunk_ctx(
+        state_ptr: *mut envelope::StreamCipher,
+        ct_ptr: *const u8,
+        ct_len: usize,
+        is_final: i32,
+        out_ptr: *mut u8,
+        out_cap: usize,
+    ) -> i32 {
+        if !valid_stream_ctx(state_ptr) {
+            return ERR_INVALID_PTR;
+        }
+        let st_bytes = core::mem::size_of::<envelope::StreamCipher>();
+        if !out_disjoint(out_ptr, out_cap, &[(ct_ptr, ct_len), (state_ptr as *const u8, st_bytes)])
+            || ranges_overlap(state_ptr as *const u8, st_bytes, ct_ptr, ct_len)
+        {
+            return ERR_INVALID_PTR;
+        }
+        let (ct_buf, out) = unsafe {
+            match (as_slice(ct_ptr, ct_len), as_slice_mut(out_ptr, out_cap)) {
+                (Some(c), Some(o)) => (c, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        unsafe { (*state_ptr).open_chunk(ct_buf, is_final != 0, out) }
+    }
+
+    /// Volatile-zeroize a caller-owned `StreamCipher`.
+    #[no_mangle]
+    pub extern "C" fn pqc_stream_zeroize_ctx(state_ptr: *mut envelope::StreamCipher) -> i32 {
+        if !valid_stream_ctx(state_ptr) {
+            return ERR_INVALID_PTR;
+        }
+        unsafe { (*state_ptr).zeroize() };
+        0
     }
 
     // -----------------------------------------------------------------------
@@ -1490,6 +1805,49 @@ pub mod ffi {
             return ERR_INVALID_SLOT;
         }
         envelope::vault_open(expected_suite, &slot.data[0..slot.len], env, aad, out)
+    }
+
+    /// Open an APQW v2 (full CMT-4) vault using the secret key sealed inside `slot_id`.
+    #[no_mangle]
+    pub extern "C" fn wasm_slot_vault_open_v2(
+        slot_id: usize,
+        expected_suite: u8,
+        env_ptr: *const u8,
+        env_len: usize,
+        aad_ptr: *const u8,
+        aad_len: usize,
+        out_ptr: *mut u8,
+        out_cap: usize,
+    ) -> i32 {
+        if slot_id >= MAX_KEY_SLOTS {
+            return ERR_INVALID_SLOT;
+        }
+        if !out_disjoint(out_ptr, out_cap, &[(env_ptr, env_len), (aad_ptr, aad_len)]) {
+            return ERR_INVALID_PTR;
+        }
+        let (env, aad, out) = unsafe {
+            match (
+                as_slice(env_ptr, env_len),
+                as_slice(aad_ptr, aad_len),
+                as_slice_mut(out_ptr, out_cap),
+            ) {
+                (Some(e), Some(a), Some(o)) => (e, a, o),
+                _ => return ERR_INVALID_PTR,
+            }
+        };
+        let slot = unsafe { &(*core::ptr::addr_of!(KEY_SLOTS))[slot_id] };
+        let expected_kind = match expected_suite {
+            envelope::SUITE_PURE_MLKEM1024 => SLOT_MLKEM1024_DK,
+            envelope::SUITE_HYBRID_X25519_MLKEM1024 => SLOT_HYBRID_SK,
+            envelope::SUITE_TRIPLE_HYBRID => SLOT_TRIPLE_SK,
+            envelope::SUITE_PURE_FRODOKEM1344 => SLOT_FRODO_SK,
+            _ => return -3,
+        };
+        if slot.kind != expected_kind {
+            ct::ct_zeroize(out);
+            return ERR_INVALID_SLOT;
+        }
+        envelope::vault_open_v2(expected_suite, &slot.data[0..slot.len], env, aad, out)
     }
 
     /// Sign a message with ML-DSA-87 using the secret key sealed inside `slot_id`.
@@ -2048,6 +2406,172 @@ mod tests {
             assert_eq!(dec_scalar, pt);
         }
     }
+
+    #[test]
+    fn test_drbg_min_entropy_and_gcm_length_checks() {
+        let mut drbg = keccak::SpongeDrbg::new();
+        assert!(!drbg.reseed(b"", b"p"));
+        assert!(!drbg.reseed(&[0x42u8; 31], b"p"));
+        let mut out = [0u8; 16];
+        assert!(!drbg.generate(&[], &mut out));
+        assert!(drbg.reseed(&[0x42u8; 32], b"p"));
+        assert!(drbg.generate(&[], &mut out));
+
+        // SP 800-38D length-guard helper check
+        assert!(aes_gcm::check_gcm_lengths(0, 0));
+        assert!(aes_gcm::check_gcm_lengths(1024, 65536));
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(aes_gcm::check_gcm_lengths(0, aes_gcm::MAX_PT_BYTES as usize));
+            assert!(!aes_gcm::check_gcm_lengths(0, (aes_gcm::MAX_PT_BYTES + 1) as usize));
+            assert!(!aes_gcm::check_gcm_lengths((aes_gcm::MAX_AAD_BYTES + 1) as usize, 0));
+        }
+    }
+
+    #[test]
+    fn test_apqw_v2_cmt4_roundtrip_tamper_and_version_pinning() {
+        let mut pk = [0u8; envelope::HYBRID_PK_BYTES];
+        let mut sk = [0u8; envelope::HYBRID_SK_BYTES];
+        let (suite, pk_slice, sk_slice, kem_ct_len): (u8, &[u8], &[u8], usize) = if cfg!(miri) {
+            let mut ek = [0u8; mlkem1024::EK_BYTES];
+            let mut dk = [0u8; mlkem1024::DK_BYTES];
+            mlkem1024::keygen_internal(&[0x61u8; 32], &[0x62u8; 32], &mut ek, &mut dk);
+            pk[..mlkem1024::EK_BYTES].copy_from_slice(&ek);
+            sk[..mlkem1024::DK_BYTES].copy_from_slice(&dk);
+            (
+                envelope::SUITE_PURE_MLKEM1024,
+                &pk[..mlkem1024::EK_BYTES],
+                &sk[..mlkem1024::DK_BYTES],
+                mlkem1024::CT_BYTES,
+            )
+        } else {
+            envelope::hybrid_keygen_internal(&[0x61u8; 96], &mut pk, &mut sk);
+            (
+                envelope::SUITE_HYBRID_X25519_MLKEM1024,
+                &pk[..],
+                &sk[..],
+                envelope::HYBRID_CT_BYTES,
+            )
+        };
+        let msg = b"APQW v2 full CMT-4 authenticated payload";
+        let aad = b"domain:v2-cmt4";
+        let mut env_v2 = [0u8; 2048];
+        let n_v2 = envelope::vault_seal_v2(
+            suite,
+            pk_slice,
+            msg,
+            aad,
+            &[0x72u8; 64],
+            &mut env_v2,
+        );
+        assert!(n_v2 > 0);
+        let env_v2_len = n_v2 as usize;
+
+        let mut pt = [0u8; 64];
+        assert_eq!(
+            envelope::vault_open_v2(suite, sk_slice, &env_v2[..env_v2_len], aad, &mut pt),
+            msg.len() as i32
+        );
+        assert_eq!(&pt[..msg.len()], msg);
+
+        // Version pinning: v1 opener must reject v2, and v2 opener must reject v1
+        assert!(envelope::vault_open(suite, sk_slice, &env_v2[..env_v2_len], aad, &mut pt) < 0);
+        let mut env_v1 = [0u8; 2048];
+        let n_v1 = envelope::vault_seal(suite, pk_slice, msg, aad, &[0x72u8; 64], &mut env_v1);
+        assert!(n_v1 > 0);
+        assert!(envelope::vault_open_v2(suite, sk_slice, &env_v1[..n_v1 as usize], aad, &mut pt) < 0);
+
+        // Tamper in header, KEM ct, AEAD ct, GCM tag, and CMT-4 tag must all fail and wipe output
+        let tamper_sites: &[usize] = if cfg!(miri) {
+            &[8 + kem_ct_len, env_v2_len - 1]
+        } else {
+            &[4usize, 5, 10, 8 + kem_ct_len, env_v2_len - 40, env_v2_len - 1]
+        };
+        for &idx in tamper_sites {
+            let mut bad = env_v2;
+            bad[idx] ^= 0x01;
+            pt.fill(0xAA);
+            let rc = envelope::vault_open_v2(suite, sk_slice, &bad[..env_v2_len], aad, &mut pt);
+            assert!(rc < 0, "v2 tamper at idx={idx} accepted");
+            assert!(pt.iter().all(|&b| b == 0), "v2 output not wiped after tamper at idx={idx}");
+        }
+    }
+
+    #[test]
+    fn test_hybrid_sig_roundtrip_and_stripping_resistance() {
+        let seed = [0x3Bu8; hybrid_sig::SEED_BYTES];
+        let mut pk = Box::new([0u8; hybrid_sig::PK_BYTES]);
+        let mut sk = Box::new([0u8; hybrid_sig::SK_BYTES]);
+        hybrid_sig::keygen_internal(&seed, &mut pk, &mut sk);
+
+        let mut sig = Box::new([0u8; hybrid_sig::SIG_BYTES]);
+        let rand64 = [0x91u8; hybrid_sig::SIGN_RAND_BYTES];
+        assert!(hybrid_sig::sign(&pk, &sk, b"post-quantum composite", b"doc-v1", &rand64, false, &mut sig));
+        assert!(hybrid_sig::verify(&pk, b"post-quantum composite", b"doc-v1", &sig[..]));
+
+        // Wrong context must fail
+        assert!(!hybrid_sig::verify(&pk, b"post-quantum composite", b"doc-v2", &sig[..]));
+        // Wrong message must fail
+        assert!(!hybrid_sig::verify(&pk, b"post-quantum compositE", b"doc-v1", &sig[..]));
+        // Flip 1 bit in ML-DSA half -> reject
+        let mut bad_m = sig.clone();
+        bad_m[42] ^= 1;
+        assert!(!hybrid_sig::verify(&pk, b"post-quantum composite", b"doc-v1", &bad_m[..]));
+        // Flip 1 bit in SLH-DSA half -> reject
+        let mut bad_s = sig.clone();
+        bad_s[mldsa87::SIG_BYTES + 42] ^= 1;
+        assert!(!hybrid_sig::verify(&pk, b"post-quantum composite", b"doc-v1", &bad_s[..]));
+    }
+
+    #[cfg(feature = "ffi")]
+    #[test]
+    fn test_caller_owned_stream_ctx_ffi() {
+        let mut pk = [0u8; envelope::HYBRID_PK_BYTES];
+        let mut sk = [0u8; envelope::HYBRID_SK_BYTES];
+        envelope::hybrid_keygen_internal(&[0x2Au8; 96], &mut pk, &mut sk);
+
+        let mut seal_ctx = envelope::StreamCipher::new_inactive();
+        let mut open_ctx = envelope::StreamCipher::new_inactive();
+        assert_eq!(pqc_stream_state_size(), core::mem::size_of::<envelope::StreamCipher>());
+
+        let mut hdr = [0u8; envelope::STREAM_HYBRID_HEADER_BYTES];
+        let hdr_len = pqc_stream_seal_init_ctx(
+            &mut seal_ctx,
+            envelope::SUITE_HYBRID_X25519_MLKEM1024,
+            pk.as_ptr(),
+            pk.len(),
+            b"ctx-aad".as_ptr(),
+            7,
+            [0x44u8; 64].as_ptr(),
+            hdr.as_mut_ptr(),
+            hdr.len(),
+        );
+        assert_eq!(hdr_len, envelope::STREAM_HYBRID_HEADER_BYTES as i32);
+
+        let mut c0 = [0u8; 64];
+        let n0 = pqc_stream_seal_chunk_ctx(&mut seal_ctx, b"thread-safe".as_ptr(), 11, 1, c0.as_mut_ptr(), c0.len());
+        assert_eq!(n0, (11 + 16) as i32);
+
+        assert_eq!(
+            pqc_stream_open_init_ctx(
+                &mut open_ctx,
+                envelope::SUITE_HYBRID_X25519_MLKEM1024,
+                sk.as_ptr(),
+                sk.len(),
+                hdr.as_ptr(),
+                hdr.len(),
+                b"ctx-aad".as_ptr(),
+                7,
+            ),
+            0
+        );
+        let mut p0 = [0u8; 64];
+        assert_eq!(pqc_stream_open_chunk_ctx(&mut open_ctx, c0.as_ptr(), n0 as usize, 1, p0.as_mut_ptr(), p0.len()), 11);
+        assert_eq!(&p0[..11], b"thread-safe");
+        assert_eq!(pqc_stream_zeroize_ctx(&mut seal_ctx), 0);
+        assert_eq!(pqc_stream_zeroize_ctx(&mut open_ctx), 0);
+        assert_eq!(pqc_stream_zeroize_ctx(core::ptr::null_mut()), ERR_INVALID_PTR);
+    }
 }
 
 #[cfg(kani)]
@@ -2184,5 +2708,83 @@ mod kani_proofs {
         let ri = (a + P4_I) - b;
         assert!(r0 < (1u64 << 54));
         assert!(ri < (1u64 << 54));
+    }
+
+    #[kani::proof]
+    fn kani_ct_barrier_u16_and_secret_u16_sound() {
+        let a: u16 = kani::any();
+        let b: u16 = kani::any();
+        let cond: u32 = kani::any::<u32>() & 1;
+        assert_eq!(ct::ct_barrier_u16(a), a);
+        let sa = secret::SecretU16::new(a);
+        let sb = secret::SecretU16::new(b);
+        assert_eq!(sa.ct_lt(sb).declassify_bool(), a < b);
+        let sel = secret::SecretU16::ct_select(secret::Choice::from_u32_lsb(cond), sa, sb);
+        assert_eq!(sel.declassify(), if cond == 1 { a } else { b });
+    }
+
+    #[kani::proof]
+    fn kani_aes_gcm_length_limits_enforced() {
+        let aad_len: usize = kani::any();
+        let msg_len: usize = kani::any();
+        let ok = aes_gcm::check_gcm_lengths(aad_len, msg_len);
+        if ok {
+            // Bit-length conversions in GHASH finalize never overflow u64
+            assert!((aad_len as u64).checked_mul(8).is_some());
+            assert!((msg_len as u64).checked_mul(8).is_some());
+            // GCTR block count fits strictly below 2^32 - 1 (no counter wrap onto J0)
+            let blocks = ((msg_len as u64) + 15) / 16;
+            assert!(blocks <= (u32::MAX as u64) - 1);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_drbg_rejects_short_entropy() {
+        let buf: [u8; 31] = kani::any();
+        let mut drbg = keccak::SpongeDrbg::new();
+        for len in 0..keccak::SpongeDrbg::MIN_ENTROPY_BYTES {
+            assert!(!drbg.reseed(&buf[..len], b"ctx"));
+            assert!(!drbg.is_seeded());
+        }
+    }
+
+    #[kani::proof]
+    fn kani_mlkem_validate_ek_coeff_decode_exact() {
+        let b0: u8 = kani::any();
+        let b1: u8 = kani::any();
+        let b2: u8 = kani::any();
+        let c0 = (b0 as u32) | (((b1 as u32) & 0x0F) << 8);
+        let c1 = ((b1 as u32) >> 4) | ((b2 as u32) << 4);
+        let bad0 = ct::ct_ult_u32(c0, mlkem1024::Q as u32) ^ 1;
+        let bad1 = ct::ct_ult_u32(c1, mlkem1024::Q as u32) ^ 1;
+        assert_eq!((bad0 | bad1) == 0, c0 < 3329 && c1 < 3329);
+    }
+
+    #[kani::proof]
+    fn kani_mldsa_make_and_use_hint_exact() {
+        let r: i32 = kani::any();
+        let z: i32 = kani::any();
+        kani::assume(r >= 0 && r < mldsa87::Q);
+        kani::assume(z >= -mldsa87::GAMMA2 && z <= mldsa87::GAMMA2);
+        let h = mldsa87::make_hint(z, r);
+        assert!(h <= 1);
+        let got = mldsa87::use_hint(h, r);
+        let (expected, _) = mldsa87::decompose(mldsa87::freeze(r + z));
+        assert_eq!(got, expected);
+    }
+
+    #[kani::proof]
+    fn kani_envelope_v2_version_pinning_rejects_v1() {
+        let suite: u8 = kani::any();
+        kani::assume(suite >= 1 && suite <= 4);
+        let mut env = [0u8; 64];
+        env[0..4].copy_from_slice(&envelope::ENVELOPE_MAGIC);
+        env[4] = envelope::ENVELOPE_VERSION; // v1 header
+        env[5] = suite;
+        let mut out = [0xAAu8; 8];
+        let sk = [0u8; 32];
+        let rc = envelope::vault_open_v2(suite, &sk, &env, b"", &mut out);
+        assert!(rc < 0);
+        assert_eq!(out, [0u8; 8]);
     }
 }

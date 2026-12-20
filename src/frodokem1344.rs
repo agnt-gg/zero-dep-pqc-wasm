@@ -17,8 +17,9 @@
 //! - Constant-time CDT noise sampling and constant-time Fujisaki-Okamoto verification
 //! - Volatile zeroization of every secret buffer before return
 
-use crate::ct::{copy_bytes, ct_barrier_u32, ct_select_bytes, ct_zeroize, ct_zeroize_u16};
+use crate::ct::{copy_bytes, ct_barrier_u16, ct_barrier_u32, ct_select_bytes, ct_zeroize, ct_zeroize_u16};
 use crate::keccak::Sponge;
+use crate::secret::SecretBuf;
 
 pub const N: usize = 1344;
 pub const NBAR: usize = 8;
@@ -46,17 +47,18 @@ pub const CDF_TABLE: [u16; 7] = [9142, 23462, 30338, 32361, 32725, 32765, 32767]
 /// Constant-time single sample from chi_Frodo1344 in [-6, +6] represented modulo 2^16.
 #[inline(always)]
 pub fn frodo_sample(r: u16) -> u16 {
+    let r = ct_barrier_u16(r);
     let prnd = r >> 1; // 15-bit unsigned
     let sign = r & 1;
     let mut sample: u16 = 0;
     let mut j = 0;
     while j < CDF_TABLE.len() - 1 {
         // Constant-time comparison: 1 iff CDF_TABLE[j] < prnd (both fit in 15 bits)
-        sample = sample.wrapping_add(CDF_TABLE[j].wrapping_sub(prnd) >> 15);
+        sample = sample.wrapping_add(ct_barrier_u16(CDF_TABLE[j].wrapping_sub(prnd) >> 15));
         j += 1;
     }
     // Branchless two's-complement negation iff sign == 1
-    let mask = sign.wrapping_neg();
+    let mask = ct_barrier_u16(sign.wrapping_neg());
     (mask ^ sample).wrapping_add(sign)
 }
 
@@ -473,71 +475,74 @@ pub fn decapsulate(ct: &[u8; CT_BYTES], sk: &[u8; SK_BYTES], ss: &mut [u8; SS_BY
     copy_bytes(&mut seed_a, &sk_pk[0..BYTES_SEED_A]);
     let pk_b = &sk_pk[BYTES_SEED_A..PK_BYTES];
 
-    // Load S^T (LE)
-    let mut s_t = [0u16; N * NBAR];
-    let mut i = 0;
-    while i < N * NBAR {
-        s_t[i] = u16::from_le_bytes([sk[sk_s_off + 2 * i], sk[sk_s_off + 2 * i + 1]]);
-        i += 1;
-    }
-
-    // Unpack Bp, C and compute W = C - Bp * S, mu' = Decode(W)
+    // Unpack Bp, C and compute W = C - Bp * S, mu' = Decode(W).
+    // Scope `s_t` (21.5 KB) tightly so its stack slot can be reused by re-encryption matrices.
     let mut bp = [0u16; NBAR * N];
     let mut c = [0u16; NBAR * NBAR];
     frodo_unpack(&mut bp, ct_c1);
     frodo_unpack(&mut c, ct_c2);
 
     let mut w = [0u16; NBAR * NBAR];
-    mul_bs(&mut w, &bp, &s_t);
+    {
+        let mut s_t = [0u16; N * NBAR];
+        let mut i = 0;
+        while i < N * NBAR {
+            s_t[i] = u16::from_le_bytes([sk[sk_s_off + 2 * i], sk[sk_s_off + 2 * i + 1]]);
+            i += 1;
+        }
+        mul_bs(&mut w, &bp, &s_t);
+        ct_zeroize_u16(&mut s_t);
+    }
     let mut j = 0;
     while j < NBAR * NBAR {
         w[j] = c[j].wrapping_sub(w[j]);
         j += 1;
     }
-    let mut mu_prime = [0u8; BYTES_MU];
-    frodo_key_decode(&mut mu_prime, &w);
+    let mut mu_prime = SecretBuf::<BYTES_MU>::zeroed();
+    frodo_key_decode(mu_prime.as_mut_array(), &w);
 
     // (seedSE' || k') = SHAKE256(pkh || mu' || salt)
-    let mut g2_out = [0u8; BYTES_SEED_SE + SS_BYTES];
+    let mut g2_out = SecretBuf::<{ BYTES_SEED_SE + SS_BYTES }>::zeroed();
     {
         let mut sp = Sponge::shake256();
         sp.absorb(sk_pkh);
-        sp.absorb(&mu_prime);
+        sp.absorb(mu_prime.as_slice());
         sp.absorb(salt);
         sp.finalize(0x1F);
-        sp.squeeze(&mut g2_out);
+        sp.squeeze(g2_out.as_mut_slice());
         sp.zeroize();
     }
 
     // Re-sample Sp', Ep', Epp' from SHAKE256(0x96 || seedSE')
     let mut sp_mat = [0u16; NBAR * N];
-    let mut ep_mat = [0u16; NBAR * N];
+    let mut scratch_mat = [0u16; NBAR * N]; // holds Ep', then reused for unpacked B
     let mut epp_mat = [0u16; NBAR * NBAR];
     {
         let mut sp = Sponge::shake256();
         sp.absorb_byte(0x96);
-        sp.absorb(&g2_out[0..BYTES_SEED_SE]);
+        sp.absorb(&g2_out.as_slice()[0..BYTES_SEED_SE]);
         sp.finalize(0x1F);
 
         squeeze_u16(&mut sp, &mut sp_mat);
-        squeeze_u16(&mut sp, &mut ep_mat);
+        squeeze_u16(&mut sp, &mut scratch_mat);
         squeeze_u16(&mut sp, &mut epp_mat);
         sp.zeroize();
     }
     frodo_sample_slice(&mut sp_mat);
-    frodo_sample_slice(&mut ep_mat);
+    frodo_sample_slice(&mut scratch_mat);
     frodo_sample_slice(&mut epp_mat);
 
     // Recompute BBp = Sp' * A + Ep'
     let mut bbp = [0u16; NBAR * N];
-    mul_add_sa_plus_e(&mut bbp, &sp_mat, &ep_mat, &seed_a);
+    mul_add_sa_plus_e(&mut bbp, &sp_mat, &scratch_mat, &seed_a);
+    // Wipe Ep' and reuse `scratch_mat` for public matrix B (saves 21.5 KB peak stack)
+    ct_zeroize_u16(&mut scratch_mat);
 
     // Recompute CC = (Sp' * B + Epp') + Encode(mu')
-    let mut b = [0u16; N * NBAR];
-    frodo_unpack(&mut b, pk_b);
-    mul_add_sb_plus_e(&mut w, &b, &sp_mat, &epp_mat);
+    frodo_unpack(&mut scratch_mat, pk_b);
+    mul_add_sb_plus_e(&mut w, &scratch_mat, &sp_mat, &epp_mat);
     let mut cc = [0u16; NBAR * NBAR];
-    frodo_key_encode(&mut cc, &mu_prime);
+    frodo_key_encode(&mut cc, mu_prime.as_array());
     let mut m = 0;
     while m < NBAR * NBAR {
         cc[m] = w[m].wrapping_add(cc[m]);
@@ -546,31 +551,31 @@ pub fn decapsulate(ct: &[u8; CT_BYTES], sk: &[u8; SK_BYTES], ss: &mut [u8; SS_BY
 
     // Constant-time FO check: kbar = k' if (Bp == BBp && C == CC) else sk_s
     let eq = ct_eq_u16_pair(&bp, &bbp, &c, &cc);
-    let mut kbar = [0u8; SS_BYTES];
-    ct_select_bytes(eq, &g2_out[BYTES_SEED_SE..BYTES_SEED_SE + SS_BYTES], sk_s, &mut kbar);
+    let mut kbar = SecretBuf::<SS_BYTES>::zeroed();
+    ct_select_bytes(
+        eq,
+        &g2_out.as_slice()[BYTES_SEED_SE..BYTES_SEED_SE + SS_BYTES],
+        sk_s,
+        kbar.as_mut_slice(),
+    );
 
     // ss = SHAKE256(ct || kbar, 32)
     {
         let mut sp = Sponge::shake256();
         sp.absorb(ct);
-        sp.absorb(&kbar);
+        sp.absorb(kbar.as_slice());
         sp.finalize(0x1F);
         sp.squeeze(ss);
         sp.zeroize();
     }
 
-    ct_zeroize_u16(&mut s_t);
     ct_zeroize_u16(&mut w);
-    ct_zeroize(&mut mu_prime);
-    ct_zeroize(&mut g2_out);
     ct_zeroize_u16(&mut sp_mat);
-    ct_zeroize_u16(&mut ep_mat);
+    ct_zeroize_u16(&mut scratch_mat);
     ct_zeroize_u16(&mut epp_mat);
     ct_zeroize_u16(&mut bbp);
     ct_zeroize_u16(&mut cc);
     ct_zeroize_u16(&mut bp);
-    ct_zeroize_u16(&mut b);
-    ct_zeroize(&mut kbar);
 }
 
 #[cfg(test)]

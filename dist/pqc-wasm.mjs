@@ -15,6 +15,7 @@ export const PARAMS = Object.freeze({
   triple: { pkBytes: 23120, skBytes: 46320, ctBytes: 23296, seedBytes: 208 },
   mldsa87: { pkBytes: 2592, skBytes: 4896, sigBytes: 4627 },
   slhdsa256s: { pkBytes: 64, skBytes: 128, sigBytes: 29792 },
+  hybridSig: { pkBytes: 2656, skBytes: 5024, sigBytes: 34419, seedBytes: 128, randBytes: 64 },
   suite: {
     PURE_MLKEM1024: 1,
     HYBRID_X25519_MLKEM1024: 2,
@@ -491,6 +492,45 @@ export async function loadPqcWasm(wasmSource) {
       return asString ? td.decode(pt) : pt;
     },
 
+    /** APQW v2 full CMT-4 envelope seal (256-bit PQ payload MAC, same wire overhead as v1). */
+    vaultSealV2(plaintext, publicKey, { suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, aad = '' } = {}) {
+      const pt = toBytes(plaintext);
+      const rand = randomBytes(64, 'vault-seal-v2');
+      const kemLen = suiteParams(suite).ctBytes;
+      const outCap = 8 + kemLen + pt.length + 16 + 32;
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [pkp, pkl] = write(publicKey);
+          const [ptp, ptl] = write(pt);
+          const [aadp, aadl] = write(aad);
+          const [rp] = write(rand);
+          const outp = alloc(outCap);
+          const n = exp.wasm_vault_seal_v2(suite, pkp, pkl, ptp, ptl, aadp, aadl, rp, outp, outCap);
+          if (n < 0) throw new Error(`vaultSealV2 failed (code ${n})`);
+          return read(outp, n);
+        });
+      } finally {
+        rand.fill(0);
+      }
+    },
+
+    /** APQW v2 full CMT-4 envelope open (rejects v1 envelopes; wipes output on any failure). */
+    vaultOpenV2(envelope, secretKey, { suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, aad = '', asString = false } = {}) {
+      const env = toBytes(envelope);
+      const kemLen = suiteParams(suite).ctBytes;
+      const maxPt = Math.max(0, env.length - (8 + kemLen + 16 + 32));
+      const pt = withArena(({ alloc, write, read }) => {
+        const [skp, skl] = write(secretKey);
+        const [envp, envl] = write(env);
+        const [aadp, aadl] = write(aad);
+        const outp = alloc(Math.max(1, maxPt));
+        const n = exp.wasm_vault_open_v2(suite, skp, skl, envp, envl, aadp, aadl, outp, maxPt);
+        if (n < 0) throw new Error(`Vault v2 authentication failed (code ${n})`);
+        return read(outp, n);
+      });
+      return asString ? td.decode(pt) : pt;
+    },
+
     mldsa87Keygen(seed32) {
       const s = seed32 ? toBytes(seed32) : randomBytes(32, 'mldsa-kg');
       return withArena(({ alloc, write, read }) => {
@@ -564,6 +604,52 @@ export async function loadPqcWasm(wasmSource) {
       });
     },
 
+    /** Stripping-resistant composite hybrid signatures (ML-DSA-87 + SLH-DSA-SHAKE-256s). */
+    hybridSigKeygen(seed128) {
+      const s = seed128 ? toBytes(seed128) : randomBytes(PARAMS.hybridSig.seedBytes, 'hybsig-kg');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [sp] = write(s);
+          const pkp = alloc(PARAMS.hybridSig.pkBytes);
+          const skp = alloc(PARAMS.hybridSig.skBytes);
+          const rc = exp.wasm_hybrid_sig_keygen_internal(sp, pkp, skp);
+          if (rc !== 0) throw new Error(`Hybrid signature keygen failed (code ${rc})`);
+          return { publicKey: read(pkp, PARAMS.hybridSig.pkBytes), secretKey: read(skp, PARAMS.hybridSig.skBytes) };
+        });
+      } finally {
+        if (!seed128) s.fill(0);
+      }
+    },
+
+    hybridSigSign(publicKey, secretKey, message, { ctx = '', rand64 = null, deterministic = false } = {}) {
+      const r = deterministic ? new Uint8Array(64) : (rand64 ? toBytes(rand64) : randomBytes(64, 'hybsig-sign'));
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [pkp] = write(publicKey);
+          const [skp] = write(secretKey);
+          const [mp, ml] = write(message);
+          const [cp, cl] = write(ctx);
+          const [rp] = write(r);
+          const sigp = alloc(PARAMS.hybridSig.sigBytes);
+          const rc = exp.wasm_hybrid_sig_sign(pkp, skp, mp, ml, cp, cl, rp, deterministic ? 1 : 0, sigp);
+          if (rc !== 0) throw new Error(`Hybrid signature sign failed (code ${rc})`);
+          return read(sigp, PARAMS.hybridSig.sigBytes);
+        });
+      } finally {
+        if (!deterministic && !rand64) r.fill(0);
+      }
+    },
+
+    hybridSigVerify(publicKey, message, signature, { ctx = '' } = {}) {
+      return withArena(({ write }) => {
+        const [pkp] = write(publicKey);
+        const [mp, ml] = write(message);
+        const [cp, cl] = write(ctx);
+        const [sp, sl] = write(signature);
+        return exp.wasm_hybrid_sig_verify(pkp, mp, ml, cp, cl, sp, sl) === 1;
+      });
+    },
+
     /** Opaque in-WASM key slots: secret keys remain inside WASM linear memory (never copied to JS heap). */
     slotKeygenVault(slotId, suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, seed = null) {
       const seedLen = slotSeedBytes(suite);
@@ -608,6 +694,21 @@ export async function loadPqcWasm(wasmSource) {
         const outp = alloc(Math.max(1, maxPt));
         const n = exp.wasm_slot_vault_open(slotId, suite, envp, envl, aadp, aadl, outp, maxPt);
         if (n < 0) throw new Error(`Slot vault authentication failed (code ${n})`);
+        return read(outp, n);
+      });
+      return asString ? td.decode(pt) : pt;
+    },
+
+    slotVaultOpenV2(slotId, envelope, { suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, aad = '', asString = false } = {}) {
+      const env = toBytes(envelope);
+      const kemLen = suiteParams(suite).ctBytes;
+      const maxPt = Math.max(0, env.length - (8 + kemLen + 16 + 32));
+      const pt = withArena(({ alloc, write, read }) => {
+        const [envp, envl] = write(env);
+        const [aadp, aadl] = write(aad);
+        const outp = alloc(Math.max(1, maxPt));
+        const n = exp.wasm_slot_vault_open_v2(slotId, suite, envp, envl, aadp, aadl, outp, maxPt);
+        if (n < 0) throw new Error(`Slot vault v2 authentication failed (code ${n})`);
         return read(outp, n);
       });
       return asString ? td.decode(pt) : pt;

@@ -1,5 +1,5 @@
 /*
- * pqc_core.h — C99 ABI for pqc_core v1.1.1 (Zero-Dependency Post-Quantum Cryptography Core)
+ * pqc_core.h — C99 ABI for pqc_core v1.2.0 (Zero-Dependency Post-Quantum Cryptography Core)
  *
  * All pointer arguments are checked for null, length overflow, and input/output aliasing.
  * Invalid pointer arguments return PQC_ERR_INVALID_PTR (-100).
@@ -48,6 +48,12 @@ extern "C" {
 #define PQC_SLHDSA256S_PK_BYTES         64u
 #define PQC_SLHDSA256S_SK_BYTES         128u
 #define PQC_SLHDSA256S_SIG_BYTES        29792u
+
+#define PQC_HYBRID_SIG_PK_BYTES         2656u
+#define PQC_HYBRID_SIG_SK_BYTES         5024u
+#define PQC_HYBRID_SIG_SIG_BYTES        34419u
+#define PQC_HYBRID_SIG_SEED_BYTES       128u
+#define PQC_HYBRID_SIG_RAND_BYTES       64u
 
 #define PQC_STREAM_PURE_HEADER_BYTES    1608u
 #define PQC_STREAM_HYBRID_HEADER_BYTES  1640u
@@ -147,7 +153,29 @@ int32_t wasm_vault_open(uint8_t expected_suite, const uint8_t *sk, size_t sk_len
                         const uint8_t *aad, size_t aad_len,
                         uint8_t *out, size_t out_cap);
 
-/* APQS v1 Chunked STREAM AEAD (suites 1..4) */
+/* APQW v2 Single-Shot Full CMT-4 Vault (suites 1..4; 256-bit PQ payload MAC) */
+int32_t wasm_vault_seal_v2(uint8_t suite, const uint8_t *pk, size_t pk_len,
+                           const uint8_t *pt, size_t pt_len,
+                           const uint8_t *aad, size_t aad_len,
+                           const uint8_t *rand64, uint8_t *out, size_t out_cap);
+int32_t wasm_vault_open_v2(uint8_t expected_suite, const uint8_t *sk, size_t sk_len,
+                           const uint8_t *env, size_t env_len,
+                           const uint8_t *aad, size_t aad_len,
+                           uint8_t *out, size_t out_cap);
+
+/* Composite Hybrid Signatures (ML-DSA-87 + SLH-DSA-SHAKE-256s; stripping-resistant) */
+int32_t wasm_hybrid_sig_keygen_internal(const uint8_t *seed128, uint8_t *pk, uint8_t *sk);
+int32_t wasm_hybrid_sig_sign(const uint8_t *pk, const uint8_t *sk,
+                             const uint8_t *msg, size_t msg_len,
+                             const uint8_t *ctx, size_t ctx_len,
+                             const uint8_t *rand64, int32_t deterministic,
+                             uint8_t *sig);
+int32_t wasm_hybrid_sig_verify(const uint8_t *pk,
+                               const uint8_t *msg, size_t msg_len,
+                               const uint8_t *ctx, size_t ctx_len,
+                               const uint8_t *sig, size_t sig_len);
+
+/* APQS v1 Chunked STREAM AEAD (suites 1..4) — single-threaded WASM global */
 int32_t wasm_stream_seal_init(uint8_t suite, const uint8_t *pk, size_t pk_len,
                               const uint8_t *aad, size_t aad_len,
                               const uint8_t *rand64, uint8_t *hdr_out, size_t hdr_out_cap);
@@ -159,6 +187,20 @@ int32_t wasm_stream_open_init(uint8_t expected_suite, const uint8_t *sk, size_t 
 int32_t wasm_stream_open_chunk(const uint8_t *ct_and_tag, size_t ct_len, int32_t is_final,
                                uint8_t *out, size_t out_cap);
 void    wasm_stream_reset(void);
+
+/* Thread-safe caller-owned APQS v1 StreamCipher (allocate pqc_stream_state_size() bytes, 4-byte aligned) */
+size_t  pqc_stream_state_size(void);
+int32_t pqc_stream_seal_init_ctx(void *state, uint8_t suite, const uint8_t *pk, size_t pk_len,
+                                 const uint8_t *aad, size_t aad_len,
+                                 const uint8_t *rand64, uint8_t *hdr_out, size_t hdr_out_cap);
+int32_t pqc_stream_seal_chunk_ctx(void *state, const uint8_t *pt, size_t pt_len, int32_t is_final,
+                                  uint8_t *out, size_t out_cap);
+int32_t pqc_stream_open_init_ctx(void *state, uint8_t expected_suite, const uint8_t *sk, size_t sk_len,
+                                 const uint8_t *hdr, size_t hdr_len,
+                                 const uint8_t *aad, size_t aad_len);
+int32_t pqc_stream_open_chunk_ctx(void *state, const uint8_t *ct_and_tag, size_t ct_len, int32_t is_final,
+                                  uint8_t *out, size_t out_cap);
+int32_t pqc_stream_zeroize_ctx(void *state);
 
 #ifdef __cplusplus
 }

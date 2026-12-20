@@ -494,6 +494,8 @@ impl Drop for SpongeDrbg {
 impl SpongeDrbg {
     /// Maximum generate calls permitted before mandatory reseed (2^20).
     pub const MAX_REQUESTS_BEFORE_RESEED: u64 = 1u64 << 20;
+    /// Minimum OS entropy length required for seeding/reseeding (256 bits).
+    pub const MIN_ENTROPY_BYTES: usize = 32;
 
     pub const fn new() -> Self {
         Self {
@@ -502,6 +504,10 @@ impl SpongeDrbg {
             requests_since_reseed: 0,
             seeded: false,
         }
+    }
+
+    pub fn is_seeded(&self) -> bool {
+        self.seeded
     }
 
     pub fn zeroize(&mut self) {
@@ -538,8 +544,12 @@ impl SpongeDrbg {
         }
     }
 
-    /// Seed or reseed the DRBG with raw OS entropy and optional personalization bytes.
-    pub fn reseed(&mut self, entropy: &[u8], personalization: &[u8]) {
+    /// Seed or reseed the DRBG with raw OS entropy (>= 32 bytes) and optional personalization.
+    /// Returns `false` if `entropy.len() < MIN_ENTROPY_BYTES` (leaving `seeded` unchanged).
+    pub fn reseed(&mut self, entropy: &[u8], personalization: &[u8]) -> bool {
+        if entropy.len() < Self::MIN_ENTROPY_BYTES {
+            return false;
+        }
         self.counter = self.counter.wrapping_add(1);
         let ctr = self.counter.to_le_bytes();
         self.absorb_duplex(0x11, &ctr);
@@ -549,6 +559,7 @@ impl SpongeDrbg {
         }
         self.requests_since_reseed = 0;
         self.seeded = true;
+        true
     }
 
     /// Generate `out.len()` pseudorandom bytes, optionally hedged with `extra_input`,

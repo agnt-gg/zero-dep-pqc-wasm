@@ -19,6 +19,7 @@ export const files = [
   'src/mldsa87.rs',
   'src/slhdsa256s.rs',
   'src/frodokem1344.rs',
+  'src/hybrid_sig.rs',
   'src/secret.rs',
   'src/simd.rs',
   'src/envelope.rs',

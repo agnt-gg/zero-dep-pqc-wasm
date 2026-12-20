@@ -54,6 +54,27 @@ pub fn ct_barrier_u8(x: u8) -> u8 {
     }
 }
 
+/// Compiler optimization barrier for a `u16` mask/value.
+#[inline(always)]
+pub fn ct_barrier_u16(x: u16) -> u16 {
+    #[cfg(all(not(miri), not(kani), target_arch = "x86_64"))]
+    unsafe {
+        let mut v = x;
+        core::arch::asm!("/* {0:x} */", inout(reg) v, options(pure, nomem, preserves_flags, nostack));
+        v
+    }
+    #[cfg(all(not(miri), not(kani), target_arch = "aarch64"))]
+    unsafe {
+        let mut w = x as u32;
+        core::arch::asm!("/* {0:w} */", inout(reg) w, options(pure, nomem, preserves_flags, nostack));
+        w as u16
+    }
+    #[cfg(not(all(not(miri), not(kani), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        black_box(x)
+    }
+}
+
 /// Compiler optimization barrier for a `u32` mask/value.
 #[inline(always)]
 pub fn ct_barrier_u32(x: u32) -> u32 {

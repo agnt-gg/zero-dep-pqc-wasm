@@ -10,7 +10,8 @@
 //! - zero division/remainder instructions
 //! - volatile Drop zeroization on every `Fe` field element and secret buffer
 
-use crate::ct::{copy_bytes, ct_cswap_u64, ct_zeroize, ct_zeroize_u64};
+use crate::ct::{copy_bytes, ct_zeroize_u64};
+use crate::secret::{Choice, SecretBuf, SecretU64};
 
 pub const CURVE25519_A: u64 = 486_662;
 pub const CURVE25519_A24: u64 = (CURVE25519_A - 2) / 4; // 121665
@@ -236,10 +237,14 @@ impl Fe {
     }
 
     #[inline]
-    fn cswap(swap: u64, a: &mut Fe, b: &mut Fe) {
+    fn cswap(swap: Choice, a: &mut Fe, b: &mut Fe) {
         let mut i = 0;
         while i < 5 {
-            ct_cswap_u64(swap, &mut a.0[i], &mut b.0[i]);
+            let mut sa = SecretU64::new(a.0[i]);
+            let mut sb = SecretU64::new(b.0[i]);
+            SecretU64::ct_cswap(swap, &mut sa, &mut sb);
+            a.0[i] = sa.declassify();
+            b.0[i] = sb.declassify();
             i += 1;
         }
     }
@@ -247,10 +252,13 @@ impl Fe {
 
 /// Constant-time RFC 7748 X25519 scalar multiplication.
 pub fn x25519_scalarmult(scalar: &[u8; 32], u_bytes: &[u8; 32]) -> [u8; 32] {
-    let mut k = *scalar;
-    k[0] &= 248;
-    k[31] &= 127;
-    k[31] |= 64;
+    let mut k_buf = SecretBuf::from_array(*scalar);
+    {
+        let k = k_buf.as_mut_array();
+        k[0] &= 248;
+        k[31] &= 127;
+        k[31] |= 64;
+    }
 
     let x1 = Fe::from_bytes(u_bytes);
     let mut x2 = Fe::one();
@@ -258,13 +266,15 @@ pub fn x25519_scalarmult(scalar: &[u8; 32], u_bytes: &[u8; 32]) -> [u8; 32] {
     let mut x3 = x1.clone();
     let mut z3 = Fe::one();
 
-    let mut swap: u64 = 0;
+    let mut swap: u32 = 0;
     let mut t: i32 = 254;
     while t >= 0 {
-        let kt = ((k[(t >> 3) as usize] >> (t & 7)) & 1) as u64;
+        let kb = k_buf.as_array()[(t >> 3) as usize];
+        let kt = ((kb >> (t & 7)) & 1) as u32;
         swap ^= kt;
-        Fe::cswap(swap, &mut x2, &mut x3);
-        Fe::cswap(swap, &mut z2, &mut z3);
+        let c = Choice::from_u32_lsb(swap);
+        Fe::cswap(c, &mut x2, &mut x3);
+        Fe::cswap(c, &mut z2, &mut z3);
         swap = kt;
 
         let a = x2.add(&z2);
@@ -286,15 +296,13 @@ pub fn x25519_scalarmult(scalar: &[u8; 32], u_bytes: &[u8; 32]) -> [u8; 32] {
         t -= 1;
     }
 
-    Fe::cswap(swap, &mut x2, &mut x3);
-    Fe::cswap(swap, &mut z2, &mut z3);
+    let final_c = Choice::from_u32_lsb(swap);
+    Fe::cswap(final_c, &mut x2, &mut x3);
+    Fe::cswap(final_c, &mut z2, &mut z3);
 
     let inv = z2.invert();
     let prod = x2.mul(&inv);
-    let out = prod.to_bytes();
-
-    ct_zeroize(&mut k);
-    out
+    prod.to_bytes()
 }
 
 pub fn x25519_public_key(scalar: &[u8; 32]) -> [u8; 32] {

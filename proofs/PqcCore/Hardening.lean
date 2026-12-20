@@ -183,4 +183,23 @@ theorem ffi_ranges_overlap_complete (a0 alen b0 blen p : Nat)
   simp [hposA, hposB]
   omega
 
+-- ===========================================================================
+-- 6. NIST SP 800-38D AES-GCM 32-Bit Counter Non-Wrap & Bit-Length Safety
+-- ===========================================================================
+
+def MAX_GCM_PT_BYTES : Nat := 2 ^ 36 - 32
+def MAX_GCM_AAD_BYTES : Nat := 2 ^ 61 - 1
+
+/-- Theorem 60 (Hardening): For every plaintext length within the SP 800-38D bound
+    (≤ 2^36 - 32 bytes), GCTR uses at most 2^32 - 2 keystream blocks starting at counter 2,
+    so the 32-bit counter never wraps onto 0 or collides with J0 (counter 1), and both
+    plaintext and AAD bit-lengths fit without overflow in 64-bit unsigned arithmetic. -/
+theorem aes_gcm_counter_no_wrap (ptLen aadLen : Nat)
+    (hpt : ptLen ≤ MAX_GCM_PT_BYTES) (haad : aadLen ≤ MAX_GCM_AAD_BYTES) :
+    let blocks := (ptLen + 15) / 16
+    blocks ≤ 2 ^ 32 - 2 ∧ 1 + blocks < 2 ^ 32 ∧ ptLen * 8 < 2 ^ 64 ∧ aadLen * 8 < 2 ^ 64 := by
+  unfold MAX_GCM_PT_BYTES MAX_GCM_AAD_BYTES at *
+  dsimp only
+  omega
+
 end PqcCore.Hardening

@@ -5,7 +5,19 @@
 //! - ZERO GHASH lookup tables: pure branchless bit-level carryless multiplication in GF(2^128).
 //! - Constant-time tag comparison and mandatory plaintext zeroization on authentication failure.
 
-use crate::ct::{copy_bytes, ct_eq, ct_zeroize, ct_zeroize_u32};
+use crate::ct::{copy_bytes, ct_barrier_u64, ct_barrier_u8, ct_eq, ct_zeroize, ct_zeroize_u32};
+use crate::secret::SecretBuf;
+
+/// NIST SP 800-38D §5.2.1.1 maximum plaintext/ciphertext length: 2^39 - 256 bits = 2^36 - 32 bytes.
+pub const MAX_PT_BYTES: u64 = (1u64 << 36) - 32;
+/// NIST SP 800-38D §5.2.1.1 maximum AAD length: 2^64 - 1 bits = 2^61 - 1 bytes.
+pub const MAX_AAD_BYTES: u64 = (1u64 << 61) - 1;
+
+/// Validate SP 800-38D message and AAD length bounds (prevents 32-bit GCTR counter wrap on 64-bit targets).
+#[inline(always)]
+pub fn check_gcm_lengths(aad_len: usize, msg_len: usize) -> bool {
+    (msg_len as u64) <= MAX_PT_BYTES && (aad_len as u64) <= MAX_AAD_BYTES
+}
 
 /// Boyar-Peralta (2010) bitsliced AES S-box operating on 16 bytes in parallel.
 /// Bit-plane `p[0]` = LSB (bit 0) ... `p[7]` = MSB (bit 7).
@@ -218,7 +230,7 @@ fn sub_word(w: u32) -> u32 {
 
 #[inline(always)]
 fn xtime(b: u8) -> u8 {
-    let hi = (b >> 7).wrapping_neg();
+    let hi = ct_barrier_u8((b >> 7).wrapping_neg());
     (b << 1) ^ (0x1B & hi)
 }
 
@@ -346,11 +358,11 @@ fn gf128_mul(x_hi: u64, x_lo: u64, y_hi: u64, y_lo: u64) -> (u64, u64) {
     let mut i = 0;
     while i < 64 {
         let bit = (x_hi >> (63 - i)) & 1;
-        let mask = bit.wrapping_neg();
+        let mask = ct_barrier_u64(bit.wrapping_neg());
         z_hi ^= v_hi & mask;
         z_lo ^= v_lo & mask;
 
-        let lsb = (v_lo & 1).wrapping_neg();
+        let lsb = ct_barrier_u64((v_lo & 1).wrapping_neg());
         v_lo = (v_lo >> 1) | (v_hi << 63);
         v_hi = (v_hi >> 1) ^ (0xE100_0000_0000_0000u64 & lsb);
         i += 1;
@@ -360,11 +372,11 @@ fn gf128_mul(x_hi: u64, x_lo: u64, y_hi: u64, y_lo: u64) -> (u64, u64) {
     let mut j = 0;
     while j < 64 {
         let bit = (x_lo >> (63 - j)) & 1;
-        let mask = bit.wrapping_neg();
+        let mask = ct_barrier_u64(bit.wrapping_neg());
         z_hi ^= v_hi & mask;
         z_lo ^= v_lo & mask;
 
-        let lsb = (v_lo & 1).wrapping_neg();
+        let lsb = ct_barrier_u64((v_lo & 1).wrapping_neg());
         v_lo = (v_lo >> 1) | (v_hi << 63);
         v_hi = (v_hi >> 1) ^ (0xE100_0000_0000_0000u64 & lsb);
         j += 1;
@@ -374,20 +386,14 @@ fn gf128_mul(x_hi: u64, x_lo: u64, y_hi: u64, y_lo: u64) -> (u64, u64) {
 }
 
 struct Ghash {
-    h_hi: u64,
-    h_lo: u64,
-    y_hi: u64,
-    y_lo: u64,
+    // [h_hi, h_lo, y_hi, y_lo] stored in a contiguous array so Drop volatile-wipes `self` directly
+    // (cannot be dead-store-eliminated by LLVM).
+    state: [u64; 4],
 }
 
 impl Drop for Ghash {
     fn drop(&mut self) {
-        let mut tmp = [self.h_hi, self.h_lo, self.y_hi, self.y_lo];
-        crate::ct::ct_zeroize_u64(&mut tmp);
-        self.h_hi = 0;
-        self.h_lo = 0;
-        self.y_hi = 0;
-        self.y_lo = 0;
+        crate::ct::ct_zeroize_u64(&mut self.state);
     }
 }
 
@@ -395,16 +401,16 @@ impl Ghash {
     fn new(h: &[u8; 16]) -> Self {
         let h_hi = u64::from_be_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]);
         let h_lo = u64::from_be_bytes([h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]]);
-        Self { h_hi, h_lo, y_hi: 0, y_lo: 0 }
+        Self { state: [h_hi, h_lo, 0, 0] }
     }
 
     #[inline]
     fn update_block(&mut self, blk: &[u8; 16]) {
         let b_hi = u64::from_be_bytes([blk[0], blk[1], blk[2], blk[3], blk[4], blk[5], blk[6], blk[7]]);
         let b_lo = u64::from_be_bytes([blk[8], blk[9], blk[10], blk[11], blk[12], blk[13], blk[14], blk[15]]);
-        let (nh, nl) = gf128_mul(self.y_hi ^ b_hi, self.y_lo ^ b_lo, self.h_hi, self.h_lo);
-        self.y_hi = nh;
-        self.y_lo = nl;
+        let (nh, nl) = gf128_mul(self.state[2] ^ b_hi, self.state[3] ^ b_lo, self.state[0], self.state[1]);
+        self.state[2] = nh;
+        self.state[3] = nl;
     }
 
     fn update_padded(&mut self, data: &[u8]) {
@@ -430,8 +436,8 @@ impl Ghash {
         copy_bytes(&mut len_blk[8..16], &ct_bits.to_be_bytes());
         self.update_block(&len_blk);
         let mut out = [0u8; 16];
-        copy_bytes(&mut out[0..8], &self.y_hi.to_be_bytes());
-        copy_bytes(&mut out[8..16], &self.y_lo.to_be_bytes());
+        copy_bytes(&mut out[0..8], &self.state[2].to_be_bytes());
+        copy_bytes(&mut out[8..16], &self.state[3].to_be_bytes());
         out
     }
 }
@@ -474,54 +480,54 @@ pub fn aes256_gcm_encrypt_scalar(
     ciphertext: &mut [u8],
     tag: &mut [u8; 16],
 ) -> bool {
-    if plaintext.len() != ciphertext.len() {
+    if plaintext.len() != ciphertext.len() || !check_gcm_lengths(aad.len(), plaintext.len()) {
         return false;
     }
     let aes = Aes256::new(key);
 
     // H = E_K(0^128)
-    let mut h = [0u8; 16];
-    aes.encrypt_block(&mut h);
-    let mut ghash = Ghash::new(&h);
-    ct_zeroize(&mut h);
+    let mut h = SecretBuf::<16>::zeroed();
+    aes.encrypt_block(h.as_mut_array());
+    let mut ghash = Ghash::new(h.as_array());
+    h.zeroize();
 
     // J0 = IV || 0x00000001
     let mut j0 = [0u8; 16];
     copy_bytes(&mut j0[..12], iv);
     j0[15] = 1;
 
-    let mut e_j0 = j0;
-    aes.encrypt_block(&mut e_j0);
+    let mut e_j0 = SecretBuf::from_array(j0);
+    aes.encrypt_block(e_j0.as_mut_array());
 
     // GCTR encryption starting from inc32(J0)
     let mut ctr = j0;
     let mut pos = 0;
-    let mut ks = [0u8; 16];
+    let mut ks = SecretBuf::<16>::zeroed();
     while pos < plaintext.len() {
         inc32(&mut ctr);
-        ks = ctr;
-        aes.encrypt_block(&mut ks);
+        copy_bytes(ks.as_mut_slice(), &ctr);
+        aes.encrypt_block(ks.as_mut_array());
         let take = if plaintext.len() - pos > 16 { 16 } else { plaintext.len() - pos };
+        let ks_bytes = ks.as_slice();
         let mut i = 0;
         while i < take {
-            ciphertext[pos + i] = plaintext[pos + i] ^ ks[i];
+            ciphertext[pos + i] = plaintext[pos + i] ^ ks_bytes[i];
             i += 1;
         }
         pos += take;
     }
-    ct_zeroize(&mut ks);
 
     // GHASH(AAD || pad || C || pad || len(AAD) || len(C))
     ghash.update_padded(aad);
     ghash.update_padded(ciphertext);
     let s = ghash.finalize(aad.len(), ciphertext.len());
 
+    let e_j0_bytes = e_j0.as_slice();
     let mut i = 0;
     while i < 16 {
-        tag[i] = s[i] ^ e_j0[i];
+        tag[i] = s[i] ^ e_j0_bytes[i];
         i += 1;
     }
-    ct_zeroize(&mut e_j0);
     true
 }
 
@@ -555,38 +561,43 @@ pub fn aes256_gcm_decrypt_scalar(
     tag: &[u8; 16],
     plaintext: &mut [u8],
 ) -> bool {
-    if ciphertext.len() != plaintext.len() {
+    if ciphertext.len() != plaintext.len() || !check_gcm_lengths(aad.len(), ciphertext.len()) {
+        ct_zeroize(plaintext);
         return false;
     }
     let aes = Aes256::new(key);
 
-    let mut h = [0u8; 16];
-    aes.encrypt_block(&mut h);
-    let mut ghash = Ghash::new(&h);
-    ct_zeroize(&mut h);
+    let mut h = SecretBuf::<16>::zeroed();
+    aes.encrypt_block(h.as_mut_array());
+    let mut ghash = Ghash::new(h.as_array());
+    h.zeroize();
 
     let mut j0 = [0u8; 16];
     copy_bytes(&mut j0[..12], iv);
     j0[15] = 1;
 
-    let mut e_j0 = j0;
-    aes.encrypt_block(&mut e_j0);
+    let mut e_j0 = SecretBuf::from_array(j0);
+    aes.encrypt_block(e_j0.as_mut_array());
 
     // Verify tag BEFORE releasing plaintext (Encrypt-then-MAC)
     ghash.update_padded(aad);
     ghash.update_padded(ciphertext);
     let s = ghash.finalize(aad.len(), ciphertext.len());
 
-    let mut expected_tag = [0u8; 16];
-    let mut i = 0;
-    while i < 16 {
-        expected_tag[i] = s[i] ^ e_j0[i];
-        i += 1;
+    let mut expected_tag = SecretBuf::<16>::zeroed();
+    {
+        let e_j0_bytes = e_j0.as_slice();
+        let exp_bytes = expected_tag.as_mut_slice();
+        let mut i = 0;
+        while i < 16 {
+            exp_bytes[i] = s[i] ^ e_j0_bytes[i];
+            i += 1;
+        }
     }
-    ct_zeroize(&mut e_j0);
+    e_j0.zeroize();
 
-    let ok = crate::ct::declassify_u8(ct_eq(&expected_tag, tag));
-    ct_zeroize(&mut expected_tag);
+    let ok = crate::ct::declassify_u8(ct_eq(expected_tag.as_slice(), tag));
+    expected_tag.zeroize();
 
     if ok != 1 {
         ct_zeroize(plaintext);
@@ -595,19 +606,19 @@ pub fn aes256_gcm_decrypt_scalar(
 
     let mut ctr = j0;
     let mut pos = 0;
-    let mut ks = [0u8; 16];
+    let mut ks = SecretBuf::<16>::zeroed();
     while pos < ciphertext.len() {
         inc32(&mut ctr);
-        ks = ctr;
-        aes.encrypt_block(&mut ks);
+        copy_bytes(ks.as_mut_slice(), &ctr);
+        aes.encrypt_block(ks.as_mut_array());
         let take = if ciphertext.len() - pos > 16 { 16 } else { ciphertext.len() - pos };
+        let ks_bytes = ks.as_slice();
         let mut j = 0;
         while j < take {
-            plaintext[pos + j] = ciphertext[pos + j] ^ ks[j];
+            plaintext[pos + j] = ciphertext[pos + j] ^ ks_bytes[j];
             j += 1;
         }
         pos += take;
     }
-    ct_zeroize(&mut ks);
     true
 }

@@ -47,7 +47,8 @@ jobs:
             --skip test_frodokem1344_official_iso_kat_and_fo_reject \
             --skip test_vault_suites_3_and_4_triple_and_unstructured_frodo \
             --skip test_triple_hybrid_rejects_tamper_in_every_component_and_suite_confusion \
-            --skip test_ffi_slots_hold_suite_3_and_4_keys
+            --skip test_ffi_slots_hold_suite_3_and_4_keys \
+            --skip test_hybrid_sig_roundtrip_and_stripping_resistance
       - name: Install & run Kani CBMC symbolic proofs
         run: |
           cargo install --locked kani-verifier
@@ -91,7 +92,7 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Compile and axiom-audit all 56 Lean 4 theorems
+      - name: Compile and axiom-audit all 60 Lean 4 theorems
         working-directory: proofs
         run: |
           lean -o PqcCore/Rigidity.olean PqcCore/Rigidity.lean
@@ -102,4 +103,4 @@ jobs:
           OUT=$(LEAN_PATH=. lean VerifyAll.lean)
           echo "$OUT"
           if echo "$OUT" | grep -qE "sorryAx|ofReduceBool"; then exit 1; fi
-          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 56
+          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 60

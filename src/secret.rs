@@ -6,13 +6,17 @@
 //! fails at compile time.
 
 use crate::ct::{
-    ct_barrier_u32, ct_barrier_u64, ct_barrier_u8, ct_eq_u32, ct_select_i32, ct_select_u32,
-    ct_ult_u32, ct_zeroize, ct_zeroize_i32, ct_zeroize_u32, ct_zeroize_u64,
+    ct_barrier_u16, ct_barrier_u32, ct_barrier_u64, ct_barrier_u8, ct_eq_u32, ct_select_i32,
+    ct_select_u32, ct_ult_u32, ct_zeroize, ct_zeroize_i32, ct_zeroize_u32, ct_zeroize_u64,
 };
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct SecretU8(u8);
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct SecretU16(u16);
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -84,6 +88,29 @@ impl SecretU8 {
     #[inline(always)]
     pub fn ct_select(cond: Choice, a: Self, b: Self) -> Self {
         let mask = ct_barrier_u8((cond.0 as u8).wrapping_neg());
+        Self((a.0 & mask) | (b.0 & !mask))
+    }
+}
+
+impl SecretU16 {
+    #[inline(always)]
+    pub fn new(v: u16) -> Self {
+        Self(ct_barrier_u16(v))
+    }
+
+    #[inline(always)]
+    pub fn declassify(self) -> u16 {
+        ct_barrier_u16(self.0)
+    }
+
+    #[inline(always)]
+    pub fn ct_lt(self, rhs: Self) -> Choice {
+        Choice::from_u32_lsb(ct_ult_u32(self.0 as u32, rhs.0 as u32))
+    }
+
+    #[inline(always)]
+    pub fn ct_select(cond: Choice, a: Self, b: Self) -> Self {
+        let mask = ct_barrier_u16((cond.0 as u16).wrapping_neg());
         Self((a.0 & mask) | (b.0 & !mask))
     }
 }
@@ -166,6 +193,21 @@ impl<const N: usize> SecretBuf<N> {
     #[inline]
     pub const fn zeroed() -> Self {
         Self([0u8; N])
+    }
+
+    #[inline]
+    pub fn from_array(arr: [u8; N]) -> Self {
+        Self(arr)
+    }
+
+    #[inline]
+    pub fn as_array(&self) -> &[u8; N] {
+        &self.0
+    }
+
+    #[inline]
+    pub fn as_mut_array(&mut self) -> &mut [u8; N] {
+        &mut self.0
     }
 
     #[inline]

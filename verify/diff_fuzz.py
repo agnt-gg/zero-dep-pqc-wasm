@@ -40,6 +40,8 @@ def load_lib(path: str):
     lib.wasm_hybrid_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_hybrid_keygen_internal.restype = c_i32
     lib.wasm_vault_seal.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_u8p, c_sz]; lib.wasm_vault_seal.restype = c_i32
     lib.wasm_vault_open.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz]; lib.wasm_vault_open.restype = c_i32
+    lib.wasm_vault_seal_v2.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_u8p, c_sz]; lib.wasm_vault_seal_v2.restype = c_i32
+    lib.wasm_vault_open_v2.argtypes = [ctypes.c_uint8, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz, c_u8p, c_sz]; lib.wasm_vault_open_v2.restype = c_i32
     lib.wasm_frodokem1344_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_keygen_internal.restype = c_i32
     lib.wasm_frodokem1344_encaps_internal.argtypes = [c_u8p, c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_encaps_internal.restype = c_i32
     lib.wasm_frodokem1344_decaps.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_decaps.restype = c_i32
@@ -269,6 +271,32 @@ def main():
             assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen, f"suite {suite} accepted a corrupted envelope at {i}"
             total += 2
     print(f"[PASS] APQW Suite 3 + Suite 4 Vaults + Adversarial Fuzz: 2,000 / 2,000")
+
+    # 6d. APQW v2 (full CMT-4 + 256-bit PQ payload MAC) cross-build + tamper + version pinning (2,000 cases)
+    for suite, pk_b, pk_len, sk_b, sk_len, iters in ((2, hpk, 1600, hsk, 3232, 750), (3, tpk, 23120, tsk, 46320, 250)):
+        for i in range(iters):
+            mlen = rng.randint(0, 512)
+            msg = rng.randbytes(mlen)
+            aad = rng.randbytes(rng.randint(0, 64))
+            mb = ctypes.create_string_buffer(msg, max(1, mlen))
+            ab = ctypes.create_string_buffer(aad, max(1, len(aad)))
+            rb = ctypes.create_string_buffer(rng.randbytes(64), 64)
+            elen = L_simd.wasm_vault_seal_v2(suite, pk_b, pk_len, mb, mlen, ab, len(aad), rb, big_env, 24576)
+            assert elen > 0, f"v2 suite {suite} seal failed at {i}"
+            plen = L_scal.wasm_vault_open_v2(suite, sk_b, sk_len, big_env, elen, ab, len(aad), out, 4096)
+            assert plen == mlen and out.raw[:mlen] == msg, f"v2 suite {suite} cross-build mismatch at {i}"
+            # v1 opener must reject v2 envelope
+            assert L_simd.wasm_vault_open(suite, sk_b, sk_len, big_env, elen, ab, len(aad), out, 4096) < 0
+            bad_env = bytearray(big_env.raw[:elen])
+            if i % 3 == 0:
+                bad_env = bad_env[:rng.randrange(elen)]
+            else:
+                bad_env[rng.randrange(elen)] ^= (1 << rng.randrange(8))
+            beb = ctypes.create_string_buffer(bytes(bad_env), max(1, len(bad_env)))
+            rc = L_simd.wasm_vault_open_v2(suite, sk_b, sk_len, beb, len(bad_env), ab, len(aad), out, mlen)
+            assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen, f"v2 suite {suite} accepted tamper at {i}"
+            total += 2
+    print(f"[PASS] APQW v2 CMT-4 (Suites 2 & 3, cross-build + tamper + version-pin): 2,000 / 2,000")
 
     # 7. FFI null / aliasing / malformed fuzz
     buf = ctypes.create_string_buffer(b"A" * 256, 256)

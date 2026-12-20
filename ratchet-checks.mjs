@@ -797,9 +797,37 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_inte
         throw new Error(`suite=${suite} wrong AAD was NOT rejected!`);
       }
       tamperChecks++;
+
+      // APQW v2 (full CMT-4 + 256-bit PQ payload MAC): roundtrip, tamper & no version downgrade
+      if (exp.wasm_vault_seal_v2 && exp.wasm_vault_open_v2) {
+        const env2p = a.alloc(envCap);
+        const env2Len = exp.wasm_vault_seal_v2(suite, pkp, pkLen, mp, msg.length, aadp, aad.length, rp, env2p, envCap);
+        if (env2Len !== envCap) throw new Error(`suite=${suite} v2 seal len=${env2Len} expected ${envCap}`);
+        const pt2p = a.alloc(msg.length);
+        const pt2Len = exp.wasm_vault_open_v2(suite, skp, skLen, env2p, env2Len, aadp, aad.length, pt2p, msg.length);
+        if (pt2Len !== msg.length || !eqBytes(a.read(pt2p, pt2Len), msg)) throw new Error(`suite=${suite} v2 roundtrip failed`);
+        // Cross-version downgrade rejection
+        if (exp.wasm_vault_open(suite, skp, skLen, env2p, env2Len, aadp, aad.length, pt2p, msg.length) >= 0) {
+          throw new Error(`suite=${suite} v1 opener accepted v2 envelope!`);
+        }
+        if (exp.wasm_vault_open_v2(suite, skp, skLen, envp, envLen, aadp, aad.length, pt2p, msg.length) >= 0) {
+          throw new Error(`suite=${suite} v2 opener accepted v1 envelope!`);
+        }
+        tamperChecks += 2;
+        const origEnv2 = a.read(env2p, env2Len);
+        for (const idx of [4, 5, kemEnd, env2Len - 40, env2Len - 1]) {
+          const bad2 = origEnv2.slice();
+          bad2[idx] ^= 1;
+          new Uint8Array(mem.buffer, badp, env2Len).set(bad2);
+          const rc2 = exp.wasm_vault_open_v2(suite, skp, skLen, badp, bad2.length, aadp, aad.length, outp, msg.length);
+          if (rc2 >= 0) throw new Error(`suite=${suite} v2 tamper at byte ${idx} was NOT rejected!`);
+          if (a.read(outp, msg.length).some((b) => b !== 0)) throw new Error(`suite=${suite} v2 output not wiped at byte ${idx}`);
+          tamperChecks++;
+        }
+      }
       exp.wasm_wipe_arena();
     }
-    report.vault = { ok: true, detail: `4 suites (ML-KEM, X25519+ML-KEM, triple hybrid, FrodoKEM-only) seal/open + ${tamperChecks} tamper & suite-confusion checks + key-commitment verified` };
+    report.vault = { ok: true, detail: `4 suites APQW v1 (CMT-1) + APQW v2 (CMT-4) seal/open + ${tamperChecks} tamper, version-pinning & suite-confusion checks verified` };
   } catch (e) {
     report.vault = { ok: false, detail: e.message };
   }
@@ -1056,12 +1084,24 @@ try {
           throw new Error(`wrapper ${label} stream mismatch`);
         }
 
-        // Opaque slot: the secret key never leaves WASM memory
+        // Opaque slot: the secret key never leaves WASM memory (v1 + v2 CMT-4)
         const slot = pqc.slotKeygenVault(5, suite);
         const slotEnv = pqc.vaultSeal('slot-msg', slot.publicKey, { suite, aad: 'slot' });
         if (pqc.slotVaultOpen(5, slotEnv, { suite, aad: 'slot', asString: true }) !== 'slot-msg') throw new Error(`wrapper ${label} slot mismatch`);
+        const slotEnvV2 = pqc.vaultSealV2('slot-v2-cmt4', slot.publicKey, { suite, aad: 'slot' });
+        if (pqc.slotVaultOpenV2(5, slotEnvV2, { suite, aad: 'slot', asString: true }) !== 'slot-v2-cmt4') throw new Error(`wrapper ${label} slot v2 mismatch`);
         pqc.slotDestroy(5);
       }
+
+      // Composite Hybrid Signatures (ML-DSA-87 + SLH-DSA-SHAKE-256s) roundtrip & stripping rejection
+      const hybSigKp = pqc.hybridSigKeygen();
+      const hybSig = pqc.hybridSigSign(hybSigKp.publicKey, hybSigKp.secretKey, 'composite-doc', { ctx: 'v1.2' });
+      if (!pqc.hybridSigVerify(hybSigKp.publicKey, 'composite-doc', hybSig, { ctx: 'v1.2' })) throw new Error('wrapper hybridSig verify failed');
+      if (pqc.hybridSigVerify(hybSigKp.publicKey, 'composite-doc', hybSig, { ctx: 'wrong' })) throw new Error('wrapper hybridSig wrong ctx accepted');
+      const badHyb1 = hybSig.slice(); badHyb1[10] ^= 1;
+      if (pqc.hybridSigVerify(hybSigKp.publicKey, 'composite-doc', badHyb1, { ctx: 'v1.2' })) throw new Error('wrapper hybridSig ML-DSA forgery accepted');
+      const badHyb2 = hybSig.slice(); badHyb2[api.PARAMS.mldsa87.sigBytes + 10] ^= 1;
+      if (pqc.hybridSigVerify(hybSigKp.publicKey, 'composite-doc', badHyb2, { ctx: 'v1.2' })) throw new Error('wrapper hybridSig SLH-DSA forgery accepted');
 
       // Raw FrodoKEM-1344 through the wrapper
       const fk = pqc.frodokem1344Keygen();

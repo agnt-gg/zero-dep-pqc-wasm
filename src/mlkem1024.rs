@@ -7,8 +7,9 @@
 //! - Branchless Montgomery/Barrett NTT & division-free compress (zero div/rem instructions).
 //! - Constant-time Fujisaki-Okamoto implicit rejection + volatile zeroization of all secrets.
 
-use crate::ct::{copy_bytes, ct_eq, ct_select_bytes, ct_zeroize, ct_zeroize_i16};
+use crate::ct::{copy_bytes, ct_barrier_u16, ct_eq, ct_select_bytes, ct_zeroize, ct_zeroize_i16};
 use crate::keccak::{sha3_256, sha3_512, shake256, Sponge};
+use crate::secret::SecretBuf;
 
 pub const Q: i32 = 3329;
 pub const N: usize = 256;
@@ -121,9 +122,11 @@ pub(crate) fn barrett_reduce(a: i16) -> i16 {
 #[inline(always)]
 pub(crate) fn csubq_to_u16(a: i16) -> u16 {
     let mut r = barrett_reduce(a);
-    r += (r >> 15) & (Q as i16);
+    let m1 = ct_barrier_u16((r >> 15) as u16) as i16;
+    r += m1 & (Q as i16);
     r -= Q as i16;
-    r += (r >> 15) & (Q as i16);
+    let m2 = ct_barrier_u16((r >> 15) as u16) as i16;
+    r += m2 & (Q as i16);
     r as u16
 }
 
@@ -694,52 +697,44 @@ pub fn decapsulate(ct: &[u8; CT_BYTES], dk: &[u8; DK_BYTES], ss_out: &mut [u8; S
     if !validate_dk(dk) {
         return false;
     }
-    let mut dk_pke = [0u8; 384 * K];
+    let mut dk_pke = SecretBuf::<{ 384 * K }>::zeroed();
     let mut ek_pke = [0u8; EK_BYTES];
     let mut h = [0u8; 32];
-    let mut z = [0u8; 32];
-    copy_bytes(&mut dk_pke, &dk[0..384 * K]);
+    let mut z = SecretBuf::<32>::zeroed();
+    copy_bytes(dk_pke.as_mut_slice(), &dk[0..384 * K]);
     copy_bytes(&mut ek_pke, &dk[384 * K..768 * K + 32]);
     copy_bytes(&mut h, &dk[768 * K + 32..768 * K + 64]);
-    copy_bytes(&mut z, &dk[768 * K + 64..768 * K + 96]);
+    copy_bytes(z.as_mut_slice(), &dk[768 * K + 64..768 * K + 96]);
 
-    let mut m_prime = [0u8; 32];
-    kpke_decrypt(&dk_pke, ct, &mut m_prime);
+    let mut m_prime = SecretBuf::<32>::zeroed();
+    kpke_decrypt(dk_pke.as_array(), ct, m_prime.as_mut_array());
 
-    let mut mh = [0u8; 64];
-    copy_bytes(&mut mh[..32], &m_prime);
-    copy_bytes(&mut mh[32..64], &h);
-    let mut kr_prime = sha3_512(&mh);
-    ct_zeroize(&mut mh);
+    let mut mh = SecretBuf::<64>::zeroed();
+    copy_bytes(&mut mh.as_mut_slice()[..32], m_prime.as_slice());
+    copy_bytes(&mut mh.as_mut_slice()[32..64], &h);
+    let kr_prime = SecretBuf::from_array(sha3_512(mh.as_slice()));
 
-    let mut k_prime = [0u8; 32];
-    let mut r_prime = [0u8; 32];
-    copy_bytes(&mut k_prime, &kr_prime[..32]);
-    copy_bytes(&mut r_prime, &kr_prime[32..64]);
-    ct_zeroize(&mut kr_prime);
+    let mut k_prime = SecretBuf::<32>::zeroed();
+    let mut r_prime = SecretBuf::<32>::zeroed();
+    copy_bytes(k_prime.as_mut_slice(), &kr_prime.as_slice()[..32]);
+    copy_bytes(r_prime.as_mut_slice(), &kr_prime.as_slice()[32..64]);
 
     // K_bar = J(z || c) = SHAKE256(z || ct, 32)
-    let mut k_bar = [0u8; 32];
+    let mut k_bar = SecretBuf::<32>::zeroed();
     {
         let mut sp = Sponge::shake256();
-        sp.absorb(&z);
+        sp.absorb(z.as_slice());
         sp.absorb(ct);
         sp.finalize(0x1F);
-        sp.squeeze(&mut k_bar);
+        sp.squeeze(k_bar.as_mut_slice());
     }
 
     let mut c_prime = [0u8; CT_BYTES];
-    kpke_encrypt(&ek_pke, &m_prime, &r_prime, &mut c_prime);
+    kpke_encrypt(&ek_pke, m_prime.as_array(), r_prime.as_array(), &mut c_prime);
 
     let valid = ct_eq(ct, &c_prime);
-    ct_select_bytes(valid, &k_prime, &k_bar, ss_out);
+    ct_select_bytes(valid, k_prime.as_slice(), k_bar.as_slice(), ss_out);
 
-    ct_zeroize(&mut dk_pke);
-    ct_zeroize(&mut z);
-    ct_zeroize(&mut m_prime);
-    ct_zeroize(&mut k_prime);
-    ct_zeroize(&mut r_prime);
-    ct_zeroize(&mut k_bar);
     ct_zeroize(&mut c_prime);
     true
 }

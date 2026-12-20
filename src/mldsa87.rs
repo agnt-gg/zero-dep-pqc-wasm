@@ -8,8 +8,12 @@
 //! - Division-free Montgomery NTT, division-free Decompose, and verify-after-sign
 //!   fault-injection protection.
 
-use crate::ct::{copy_bytes, ct_abs_i32, ct_eq, ct_eq_u32, ct_ult_u32, ct_zeroize, ct_zeroize_i32};
+use crate::ct::{
+    copy_bytes, ct_abs_i32, ct_barrier_u32, ct_eq, ct_eq_u32, ct_ult_u32, ct_zeroize,
+    ct_zeroize_i32,
+};
 use crate::keccak::Sponge;
+use crate::secret::{Choice, SecretI32, SecretU32};
 
 pub const Q: i32 = 8_380_417;
 pub const N: usize = 256;
@@ -123,9 +127,11 @@ fn reduce32(a: i32) -> i32 {
 #[inline(always)]
 pub(crate) fn freeze(a: i32) -> i32 {
     let mut r = reduce32(a);
-    r += (r >> 31) & Q;
+    let m1 = ct_barrier_u32((r >> 31) as u32) as i32;
+    r += m1 & Q;
     r -= Q;
-    r += (r >> 31) & Q;
+    let m2 = ct_barrier_u32((r >> 31) as u32) as i32;
+    r += m2 & Q;
     r
 }
 
@@ -248,7 +254,8 @@ pub fn decompose(r: i32) -> (i32, i32) {
     r1 = (r1 * 1025 + (1 << 21)) >> 22;
     r1 &= 15;
     let mut r0 = r - r1 * 2 * GAMMA2;
-    r0 -= (((Q - 1) / 2 - r0) >> 31) & Q;
+    let m = ct_barrier_u32((((Q - 1) / 2 - r0) >> 31) as u32) as i32;
+    r0 -= m & Q;
     (r1, r0)
 }
 
@@ -256,11 +263,12 @@ pub fn decompose(r: i32) -> (i32, i32) {
 #[inline(always)]
 pub(crate) fn center_q(a: i32) -> i32 {
     let r = freeze(a);
-    r - ((((Q - 1) / 2 - r) >> 31) & Q)
+    let m = ct_barrier_u32((((Q - 1) / 2 - r) >> 31) as u32) as i32;
+    r - (m & Q)
 }
 
 #[inline(always)]
-fn make_hint(z: i32, r: i32) -> u8 {
+pub(crate) fn make_hint(z: i32, r: i32) -> u8 {
     let r_f = freeze(r);
     let rz_f = freeze(r + z);
     let (r1, _) = decompose(r_f);
@@ -269,7 +277,7 @@ fn make_hint(z: i32, r: i32) -> u8 {
 }
 
 #[inline(always)]
-fn use_hint(h: u8, r: i32) -> i32 {
+pub(crate) fn use_hint(h: u8, r: i32) -> i32 {
     let (r1, r0) = decompose(freeze(r));
     if h == 0 {
         return r1;
@@ -282,18 +290,19 @@ fn use_hint(h: u8, r: i32) -> i32 {
 }
 
 /// Constant-time infinity-norm check: returns 1 iff all |c| < bound, else 0.
-/// Scans all N coefficients with zero secret-dependent branches or early returns.
+/// Scans all N coefficients with zero secret-dependent branches or early returns,
+/// using `SecretI32`/`SecretU32`/`Choice` wrappers.
 fn check_norm_ct(a: &[i32; N], bound: i32) -> u32 {
-    let mut bad: u32 = 0;
-    let b = bound as u32;
+    let mut all_ok = Choice::from_u32_lsb(1);
+    let sb = SecretU32::new(bound as u32);
     let mut i = 0;
     while i < N {
-        let c = center_q(a[i]);
-        let abs = ct_abs_i32(c);
-        bad |= ct_ult_u32(abs, b) ^ 1;
+        let sc = SecretI32::new(center_q(a[i]));
+        let abs = sc.ct_abs();
+        all_ok = all_ok.and(abs.ct_lt(sb));
         i += 1;
     }
-    bad ^ 1
+    all_ok.unwrap_u32()
 }
 
 /// Check infinity norm: returns true iff all |c| < bound (for centered c in [-(Q-1)/2, (Q-1)/2]).
@@ -609,7 +618,8 @@ fn pack_hints(h: &[[u8; N]; K], out: &mut [u8; OMEGA + K]) {
     }
 }
 
-fn unpack_hints(inp: &[u8], h: &mut [[u8; N]; K]) -> bool {
+/// Unpack FIPS 204 Algorithm 21 hint encoding (public input).
+pub(crate) fn unpack_hints(inp: &[u8], h: &mut [[u8; N]; K]) -> bool {
     if inp.len() != OMEGA + K {
         return false;
     }

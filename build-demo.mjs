@@ -7,8 +7,8 @@ const wasmBytes = fs.readFileSync(path.join(here, 'dist/pqc_core.wasm'));
 const wasmB64 = wasmBytes.toString('base64');
 
 // Proof counts shown in the header badge. Keep in step with proofs/VerifyAll.lean and `cargo kani`.
-const LEAN_THEOREMS = 56;
-const KANI_PROOFS = 14;
+const LEAN_THEOREMS = 60;
+const KANI_PROOFS = 20;
 
 // Inline local League Spartan & Fira Code woff2 fonts from ../lwe-demo/src/fonts if available
 let fontCss = '';

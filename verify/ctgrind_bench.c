@@ -57,6 +57,30 @@ extern int32_t wasm_vault_open(uint8_t expected_suite, const uint8_t *sk, size_t
                                const uint8_t *env, size_t env_len,
                                const uint8_t *aad, size_t aad_len,
                                uint8_t *out, size_t out_cap);
+extern int32_t wasm_vault_seal_v2(uint8_t suite, const uint8_t *pk, size_t pk_len,
+                                  const uint8_t *pt, size_t pt_len,
+                                  const uint8_t *aad, size_t aad_len,
+                                  const uint8_t *rand64, uint8_t *out, size_t out_cap);
+extern int32_t wasm_vault_open_v2(uint8_t expected_suite, const uint8_t *sk, size_t sk_len,
+                                  const uint8_t *env, size_t env_len,
+                                  const uint8_t *aad, size_t aad_len,
+                                  uint8_t *out, size_t out_cap);
+extern int32_t wasm_slhdsa256s_keygen_internal(const uint8_t *s1, const uint8_t *s2, const uint8_t *s3,
+                                               uint8_t *pk, uint8_t *sk);
+extern int32_t wasm_slhdsa256s_sign_pure(const uint8_t *sk, const uint8_t *msg, size_t msg_len,
+                                         const uint8_t *ctx, size_t ctx_len,
+                                         const uint8_t *rnd32, int32_t has_rnd, uint8_t *sig);
+extern int32_t wasm_slhdsa256s_verify_pure(const uint8_t *pk, const uint8_t *msg, size_t msg_len,
+                                           const uint8_t *ctx, size_t ctx_len,
+                                           const uint8_t *sig, size_t sig_len);
+extern int32_t wasm_hybrid_sig_keygen_internal(const uint8_t *seed128, uint8_t *pk, uint8_t *sk);
+extern int32_t wasm_hybrid_sig_sign(const uint8_t *pk, const uint8_t *sk,
+                                    const uint8_t *msg, size_t msg_len,
+                                    const uint8_t *ctx, size_t ctx_len,
+                                    const uint8_t *rand64, int32_t deterministic, uint8_t *sig);
+extern int32_t wasm_hybrid_sig_verify(const uint8_t *pk, const uint8_t *msg, size_t msg_len,
+                                      const uint8_t *ctx, size_t ctx_len,
+                                      const uint8_t *sig, size_t sig_len);
 
 static inline uint64_t rdtsc_start(void) {
     uint32_t lo, hi;
@@ -195,7 +219,14 @@ static int run_ctgrind(void) {
     int32_t open_len = wasm_vault_open(2, h_sk, 3232, env, (size_t)env_len, aad, 16, v_out, sizeof(v_out));
     UNTAINT(&open_len, sizeof(open_len));
     UNTAINT(v_out, 32);
-    printf("  [OK] Hybrid APQW Vault open (open_len=%d)\n", open_len);
+    printf("  [OK] Hybrid APQW v1 Vault open (open_len=%d)\n", open_len);
+
+    int32_t env2_len = wasm_vault_seal_v2(2, h_pk, 1600, msg, 32, aad, 16, r64, env, sizeof(env));
+    int32_t open2_len = wasm_vault_open_v2(2, h_sk, 3232, env, (size_t)env2_len, aad, 16, v_out, sizeof(v_out));
+    UNTAINT(&open2_len, sizeof(open2_len));
+    UNTAINT(v_out, 32);
+    UNTAINT(h_sk, sizeof(h_sk));
+    printf("  [OK] Hybrid APQW v2 CMT-4 Vault open (open_len=%d)\n", open2_len);
 
     /* 6. FrodoKEM-1344: taint every secret input of key generation, encapsulation and
      *    decapsulation (valid ciphertext and implicit-rejection path).
@@ -235,10 +266,16 @@ static int run_ctgrind(void) {
     int32_t t_open_len = wasm_vault_open(3, t_sk, sizeof(t_sk), t_env, (size_t)t_env_len, aad, 16, t_out, sizeof(t_out));
     UNTAINT(&t_open_len, sizeof(t_open_len));
     UNTAINT(t_out, sizeof(t_out));
-    UNTAINT(t_sk, sizeof(t_sk));
-    printf("  [OK] Triple-hybrid APQW Vault open (open_len=%d)\n", t_open_len);
+    printf("  [OK] Triple-hybrid APQW v1 Vault open (open_len=%d)\n", t_open_len);
 
-    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32 && frodo_ok && t_open_len == 32) ? 0 : 1;
+    int32_t t_env2_len = wasm_vault_seal_v2(3, t_pk, sizeof(t_pk), msg, 32, aad, 16, r64, t_env, sizeof(t_env));
+    int32_t t_open2_len = wasm_vault_open_v2(3, t_sk, sizeof(t_sk), t_env, (size_t)t_env2_len, aad, 16, t_out, sizeof(t_out));
+    UNTAINT(&t_open2_len, sizeof(t_open2_len));
+    UNTAINT(t_out, sizeof(t_out));
+    UNTAINT(t_sk, sizeof(t_sk));
+    printf("  [OK] Triple-hybrid APQW v2 CMT-4 Vault open (open_len=%d)\n", t_open2_len);
+
+    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32 && open2_len == 32 && frodo_ok && t_open_len == 32 && t_open2_len == 32) ? 0 : 1;
 }
 
 static void fill_balanced_orders(uint8_t *ord, size_t n) {
@@ -458,6 +495,34 @@ static void run_bench(void) {
     for (int i = 0; i < N_FRODO; i++) wasm_vault_open(3, t_sk, sizeof(t_sk), t_env, (size_t)t_len, NULL, 0, t_out, sizeof(t_out));
     dt = now_sec() - t0;
     printf("  Suite 3 Vault Open   : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) t_len = wasm_vault_seal_v2(3, t_pk, sizeof(t_pk), t_msg, 64, NULL, 0, t_rand, t_env, sizeof(t_env));
+    dt = now_sec() - t0;
+    printf("  Suite 3 v2 CMT4 Seal : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_FRODO; i++) wasm_vault_open_v2(3, t_sk, sizeof(t_sk), t_env, (size_t)t_len, NULL, 0, t_out, sizeof(t_out));
+    dt = now_sec() - t0;
+    printf("  Suite 3 v2 CMT4 Open : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    static uint8_t hs_seed[128] = {21}, hs_pk[2656], hs_sk[5024], hs_sig[34419];
+    uint8_t hs_rand[64] = {22};
+    int N_SLH = 5;
+    t0 = now_sec();
+    for (int i = 0; i < N_SLH; i++) wasm_hybrid_sig_keygen_internal(hs_seed, hs_pk, hs_sk);
+    dt = now_sec() - t0;
+    printf("  HybridSig KeyGen     : %.4f ms (%.1f ops/s)\n", dt * 1e3 / N_SLH, N_SLH / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_SLH; i++) wasm_hybrid_sig_sign(hs_pk, hs_sk, msg, 64, NULL, 0, hs_rand, 1, hs_sig);
+    dt = now_sec() - t0;
+    printf("  HybridSig Sign       : %.4f ms (%.1f ops/s)\n", dt * 1e3 / N_SLH, N_SLH / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < 50; i++) wasm_hybrid_sig_verify(hs_pk, msg, 64, NULL, 0, hs_sig, sizeof(hs_sig));
+    dt = now_sec() - t0;
+    printf("  HybridSig Verify     : %.4f ms (%.1f ops/s)\n", dt * 1e3 / 50, 50 / dt);
 }
 
 int main(int argc, char **argv) {

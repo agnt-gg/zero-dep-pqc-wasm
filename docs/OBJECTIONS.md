@@ -86,7 +86,7 @@ The AES key and the nonce are both derived from the KEM secret, which is fresh f
 
 ### "GCM is not key-committing."
 
-Correct, which is why every envelope carries a separate 256-bit KMAC256 commitment tag over the header, the KEM ciphertexts, the GCM tag and the associated data. It is verified before decryption.
+Correct. `APQW` v1 adds a 256-bit KMAC256 CMT-1 commitment over the header, KEM ciphertexts, GCM tag and AAD (retained for backward compatibility). `APQW` v2 (`vaultSealV2` / `vaultOpenV2`) upgrades this to full **CMT-4** by also binding length-prefixed AAD and the full AEAD ciphertext in the 256-bit KMAC256 tag before decryption—closing malicious-sender GHASH linear equivocation, upgrading payload integrity from 128-bit GHASH to 256-bit post-quantum KMAC256, and eliminating failure-stage timing differences, with zero extra wire overhead.
 
 ### "Can an attacker downgrade me to a weaker suite?"
 
@@ -117,9 +117,9 @@ That was a fair reading of version 1.0. As of 1.1 the documentation separates pi
 
 ### "Valgrind says clean. Did you declassify your way there?"
 
-There are five declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the key-commitment verdict in the two envelope formats, and the X25519 all-zero check. Each releases a single accept or reject bit that the function's return code reveals anyway. With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, FrodoKEM key generation, encapsulation and both decapsulation paths, or either hybrid open. CI runs it with a failing exit code.
+There are six declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the commitment verdict in the three envelope formats (`APQW` v1, `APQW` v2 CMT-4, and `APQS` v1), and the X25519 all-zero check. Each releases a single accept or reject bit that the function's return code reveals anyway. With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, FrodoKEM key generation, encapsulation and both decapsulation paths, or `APQW` v1/v2 hybrid and triple-hybrid opens. CI runs it with a failing exit code.
 
-ML-DSA signing is not taint-tracked; see the README.
+ML-DSA keygen (`sample_s_poly` nibble rejection) and signing (rejected-iteration `sample_in_ball`) are not taint-tracked; see `docs/AUDIT-READINESS.md`.
 
 ### "Constant time cannot be guaranteed in WebAssembly."
 

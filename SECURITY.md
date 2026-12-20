@@ -1,4 +1,4 @@
-# Security Policy: `pqc_core` v1.1.1
+# Security Policy: `pqc_core` v1.2.0
 
 ## Audit status
 
@@ -13,7 +13,7 @@
 | 3 | X25519 + ML-KEM-1024 + FrodoKEM-1344 | all three are broken |
 | 4 | FrodoKEM-1344 | FrodoKEM-1344 is broken |
 
-All suites additionally depend on Keccak (SHAKE, KMAC256) and AES-256-GCM, on the quality of the sender's randomness for that envelope, and on the secrecy of the recipient's key. The envelope format provides confidentiality, integrity, key commitment and suite binding. It does not provide forward secrecy or sender authentication; sign envelopes with ML-DSA-87, SLH-DSA-SHAKE-256s, or both if you need to know who sealed them.
+All suites additionally depend on Keccak (SHAKE, KMAC256) and AES-256-GCM, on the quality of the sender's randomness for that envelope, and on the secrecy of the recipient's key. `APQW` v1 provides confidentiality, 128-bit GHASH integrity, CMT-1 key commitment and suite binding; `APQW` v2 upgrades commitment to full **CMT-4** and payload integrity to 256-bit post-quantum KMAC256 with identical wire overhead and strict version pinning. Neither provides forward secrecy or sender authentication; use the stripping-resistant composite hybrid signature API (`ML-DSA-87 + SLH-DSA-SHAKE-256s`) when you need sender authentication across two independent assumption families.
 
 Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module structure; it does not provide a non-lattice assumption.
 
@@ -28,7 +28,7 @@ Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module struc
 
 - Incorrect output for any supported algorithm, or any divergence from the official test vectors.
 - Acceptance of a modified, truncated, reordered or relabelled envelope.
-- Secret-dependent branches or memory indices outside the five documented declassification points (`grep -rn declassify_u8 src/`).
+- Secret-dependent branches or memory indices outside the six documented declassification points (`grep -rn declassify_u8 src/`).
 - Secret material remaining in memory after an operation returns.
 - Memory-safety faults reachable through the C ABI with any combination of pointers and lengths.
 - Any constant that the parameter audit accepts but that differs from its specification.
@@ -40,15 +40,15 @@ Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module struc
 - Compromise of the host's entropy source.
 - Loss or theft of a recipient's secret key, and the absence of forward secrecy that follows from the design.
 
-## Verification summary (v1.1.1)
+## Verification summary (v1.2.0)
 
-- 56 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only)
-- 14 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source
-- Miri on the unit tests, including the C ABI layer
-- Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD and scalar builds
-- Paired timing tests with hardware cycle counters and in WebAssembly
+- 60 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only)
+- 20 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source
+- Miri on the unit tests, including `APQW` v2 and the C ABI layer (`pqc_stream_*_ctx`)
+- Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD and scalar builds (including `APQW` v1 & v2 open)
+- Paired timing tests with hardware cycle counters and in WebAssembly (portable & SIMD128)
 - 386 / 386 official test vectors (NIST ACVP, Wycheproof, and all 100 FrodoKEM-1344 reference vectors)
-- 68,503 differential and adversarial fuzz cases against OpenSSL and between build profiles
+- 70,503 differential and adversarial fuzz cases against OpenSSL and between build profiles
 
 The README states what these do and do not establish. See also [docs/OBJECTIONS.md](docs/OBJECTIONS.md) and [docs/AUDIT-READINESS.md](docs/AUDIT-READINESS.md).
 
