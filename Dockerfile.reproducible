@@ -1,4 +1,4 @@
-# Reproducible Build Container for pqc_core v1.2.1
+# Reproducible Build Container for pqc_core v1.3.0
 # Builds deterministic freestanding WASM (portable + SIMD128) and native static library.
 FROM rust:1.97.1-slim-bookworm
 

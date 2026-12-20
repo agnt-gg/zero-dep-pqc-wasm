@@ -395,7 +395,7 @@ fn vect_add(o: &mut [u64], a: &[u64], b: &[u64]) {
 
 /// Branchless, variable-shift-free `1u64 << (pos & 63)` via 6 constant-shift barrel stages.
 #[inline(always)]
-fn ct_bit_u64(pos: u32) -> u64 {
+pub(crate) fn ct_bit_u64(pos: u32) -> u64 {
     let p = ct_barrier_u32(pos & 63);
     let mut v: u64 = 1;
     let m0 = ct_barrier_u64(0u64.wrapping_sub((p & 1) as u64));
@@ -524,6 +524,12 @@ fn vect_sample_fixed_weight2(ctx: &mut Sponge, v: &mut [u64; VEC_N_SIZE_64], wei
 
 /// Constant-time schoolbook carryless multiplication over GF(2) on `n`-word operands.
 fn schoolbook_mul(r: &mut [u64], a: &[u64], b: &[u64]) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64", not(miri), not(kani)))]
+    {
+        if crate::simd::x86::hqc_schoolbook_mul_if_supported(r, a, b) {
+            return;
+        }
+    }
     let n = a.len();
     let mut i = 0;
     while i < 2 * n {

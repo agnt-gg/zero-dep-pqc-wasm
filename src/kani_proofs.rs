@@ -289,3 +289,9 @@ fn kani_hqc256_rm_encode_byte_distance() {
         assert_eq!(wt, 64);
     }
 }
+
+#[kani::proof]
+fn kani_hqc256_ct_bit_u64_exact() {
+    let pos: u32 = kani::any();
+    assert_eq!(hqc256::ct_bit_u64(pos), 1u64 << (pos & 63));
+}

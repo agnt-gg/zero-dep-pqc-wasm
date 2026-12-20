@@ -26,9 +26,9 @@ jobs:
           cp target/wasm32-unknown-unknown/release/pqc_core.wasm dist/pqc_core.wasm
           RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --target-dir target-simd128 --locked
           cp target-simd128/wasm32-unknown-unknown/release/pqc_core.wasm dist/pqc_core_simd128.wasm
-      - name: 16-Gate Ratchet Suite (386 KATs, WASM opcode audit, memory canary, dudect)
+      - name: 17-Gate Ratchet Suite (486 KATs, WASM opcode audit, memory canary, dudect)
         run: node ratchet-checks.mjs
-      - name: 16-Gate Ratchet Suite against the SIMD128 build
+      - name: 17-Gate Ratchet Suite against the SIMD128 build
         run: PQC_WASM_SIMD128=1 node ratchet-checks.mjs
 
   miri-and-kani:
@@ -80,7 +80,7 @@ jobs:
           valgrind --error-exitcode=1 --track-origins=yes ./ctgrind-scalar --ctgrind
           gcc -O2 verify/ctgrind_bench.c target-simd/release/libpqc_core.a -Wl,--defsym,rust_eh_personality=0 -lm -o bench-simd
           ./bench-simd --dudect 25000
-      - name: Run 68,500-case differential fuzzer vs OpenSSL
+      - name: Run 73,003-case differential fuzzer vs OpenSSL
         run: |
           gcc -shared -fPIC -Wl,--whole-archive target-simd/release/libpqc_core.a -Wl,--no-whole-archive -Wl,--defsym,rust_eh_personality=0 -o libpqc_simd.so
           gcc -shared -fPIC -Wl,--whole-archive target-scalar/release/libpqc_core.a -Wl,--no-whole-archive -Wl,--defsym,rust_eh_personality=0 -o libpqc_scalar.so

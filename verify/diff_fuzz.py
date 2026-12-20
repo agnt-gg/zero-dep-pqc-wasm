@@ -46,6 +46,10 @@ def load_lib(path: str):
     lib.wasm_frodokem1344_encaps_internal.argtypes = [c_u8p, c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_encaps_internal.restype = c_i32
     lib.wasm_frodokem1344_decaps.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_frodokem1344_decaps.restype = c_i32
     lib.wasm_triple_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_triple_keygen_internal.restype = c_i32
+    lib.wasm_hqc256_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_hqc256_keygen_internal.restype = c_i32
+    lib.wasm_hqc256_encaps_internal.argtypes = [c_u8p, c_u8p, c_u8p, c_u8p]; lib.wasm_hqc256_encaps_internal.restype = c_i32
+    lib.wasm_hqc256_decaps.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_hqc256_decaps.restype = c_i32
+    lib.wasm_quad_keygen_internal.argtypes = [c_u8p, c_u8p, c_u8p]; lib.wasm_quad_keygen_internal.restype = c_i32
     return lib
 
 def main():
@@ -297,6 +301,80 @@ def main():
             assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen, f"v2 suite {suite} accepted tamper at {i}"
             total += 2
     print(f"[PASS] APQW v2 CMT-4 (Suites 2 & 3, cross-build + tamper + version-pin): 2,000 / 2,000")
+
+    # 6e. HQC-5 (PCLMULQDQ SIMD vs scalar bit-exact + FO-reject incl. unused padding bit, 500 cases)
+    HPK, HSK, HCT = 7237, 32, 14421
+    hpk1, hsk1 = ctypes.create_string_buffer(HPK), ctypes.create_string_buffer(HSK)
+    hpk2, hsk2 = ctypes.create_string_buffer(HPK), ctypes.create_string_buffer(HSK)
+    hct1, hct2 = ctypes.create_string_buffer(HCT), ctypes.create_string_buffer(HCT)
+    hss1, hss2 = ctypes.create_string_buffer(32), ctypes.create_string_buffer(32)
+    hdec1, hdec2 = ctypes.create_string_buffer(32), ctypes.create_string_buffer(32)
+    for i in range(250):
+        kg = ctypes.create_string_buffer(rng.randbytes(32), 32)
+        er = ctypes.create_string_buffer(rng.randbytes(48), 48)
+        assert L_simd.wasm_hqc256_keygen_internal(kg, hpk1, hsk1) == 0
+        assert L_scal.wasm_hqc256_keygen_internal(kg, hpk2, hsk2) == 0
+        assert hpk1.raw == hpk2.raw and hsk1.raw == hsk2.raw, f"HQC-5 KG mismatch at {i}"
+        assert L_simd.wasm_hqc256_encaps_internal(hpk1, er, hct1, hss1) == 0
+        assert L_scal.wasm_hqc256_encaps_internal(hpk2, er, hct2, hss2) == 0
+        assert hct1.raw == hct2.raw and hss1.raw == hss2.raw, f"HQC-5 Encaps mismatch at {i}"
+        assert L_simd.wasm_hqc256_decaps(hct1, hsk1, hdec1) == 0
+        assert L_scal.wasm_hqc256_decaps(hct1, hsk2, hdec2) == 0
+        assert hdec1.raw == hss1.raw and hdec2.raw == hss1.raw, f"HQC-5 Decaps mismatch at {i}"
+
+        bad_ct = bytearray(hct1.raw)
+        if i % 5 == 0:
+            bad_ct[7204] ^= 0x80  # unused padding bit in u[7204]
+        else:
+            bad_ct[rng.randrange(HCT)] ^= (1 << rng.randrange(8))
+        bct_b = ctypes.create_string_buffer(bytes(bad_ct), HCT)
+        assert L_simd.wasm_hqc256_decaps(bct_b, hsk1, hdec1) == 0
+        assert L_scal.wasm_hqc256_decaps(bct_b, hsk2, hdec2) == 0
+        assert hdec1.raw == hdec2.raw and hdec1.raw != hss1.raw, f"HQC-5 FO-reject mismatch at {i}"
+        total += 2
+    print(f"[PASS] HQC-5 (PCLMULQDQ SIMD vs scalar + FO-reject incl. padding bit): 500 / 500")
+
+    # 6f. Suite 5 (Quad-Hybrid) & Suite 6 (Pure HQC-5) APQW v1 + v2 CMT-4 cross-build + tamper (2,000 cases)
+    qpk, qsk = ctypes.create_string_buffer(30357), ctypes.create_string_buffer(46352)
+    L_simd.wasm_quad_keygen_internal(ctypes.create_string_buffer(rng.randbytes(240), 240), qpk, qsk)
+    L_simd.wasm_hqc256_keygen_internal(ctypes.create_string_buffer(rng.randbytes(32), 32), hpk1, hsk1)
+    quad_env = ctypes.create_string_buffer(40960)
+    for suite, pk_b, pk_len, sk_b, sk_len, iters in (
+        (5, qpk, 30357, qsk, 46352, 250),
+        (6, hpk1, HPK, hsk1, HSK, 250),
+    ):
+        for ver in (1, 2):
+            for i in range(iters):
+                mlen = rng.randint(0, 512)
+                msg = rng.randbytes(mlen)
+                aad = rng.randbytes(rng.randint(0, 64))
+                mb = ctypes.create_string_buffer(msg, max(1, mlen))
+                ab = ctypes.create_string_buffer(aad, max(1, len(aad)))
+                rb = ctypes.create_string_buffer(rng.randbytes(64), 64)
+                if ver == 1:
+                    elen = L_simd.wasm_vault_seal(suite, pk_b, pk_len, mb, mlen, ab, len(aad), rb, quad_env, 40960)
+                    assert elen > 0, f"v1 suite {suite} seal failed at {i}"
+                    plen = L_scal.wasm_vault_open(suite, sk_b, sk_len, quad_env, elen, ab, len(aad), out, 4096)
+                    assert plen == mlen and out.raw[:mlen] == msg, f"v1 suite {suite} cross-build mismatch at {i}"
+                    assert L_simd.wasm_vault_open_v2(suite, sk_b, sk_len, quad_env, elen, ab, len(aad), out, 4096) < 0
+                else:
+                    elen = L_simd.wasm_vault_seal_v2(suite, pk_b, pk_len, mb, mlen, ab, len(aad), rb, quad_env, 40960)
+                    assert elen > 0, f"v2 suite {suite} seal failed at {i}"
+                    plen = L_scal.wasm_vault_open_v2(suite, sk_b, sk_len, quad_env, elen, ab, len(aad), out, 4096)
+                    assert plen == mlen and out.raw[:mlen] == msg, f"v2 suite {suite} cross-build mismatch at {i}"
+                    assert L_simd.wasm_vault_open(suite, sk_b, sk_len, quad_env, elen, ab, len(aad), out, 4096) < 0
+                bad_env = bytearray(quad_env.raw[:elen])
+                if i % 3 == 0:
+                    bad_env = bad_env[:rng.randrange(elen)]
+                else:
+                    bad_env[rng.randrange(elen)] ^= (1 << rng.randrange(8))
+                beb = ctypes.create_string_buffer(bytes(bad_env), max(1, len(bad_env)))
+                rc = (L_simd.wasm_vault_open if ver == 1 else L_simd.wasm_vault_open_v2)(
+                    suite, sk_b, sk_len, beb, len(bad_env), ab, len(aad), out, mlen
+                )
+                assert rc < 0 and out.raw[:mlen] == b"\x00" * mlen, f"v{ver} suite {suite} accepted tamper at {i}"
+                total += 2
+    print(f"[PASS] APQW v1 + v2 CMT-4 Suites 5 & 6 (Quad-Hybrid + Pure HQC-5, cross-build + tamper): 2,000 / 2,000")
 
     # 7. FFI null / aliasing / malformed fuzz
     buf = ctypes.create_string_buffer(b"A" * 256, 256)

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.0
+
+Four-family post-quantum diversification release adding NIST Round 4 **HQC-5 (v5.1.0)** code-based KEM, **Suite 5 Quad-Hybrid**, **Suite 6 Pure HQC-5**, hardware `PCLMULQDQ` acceleration, 100 official HQC-5 reference KATs, 8 new Lean 4.36.0 theorems, and 4 new Kani CBMC proofs.
+
+### Added
+
+- **NIST Round 4 HQC-5 (v5.1.0, Category 5 Code-Based KEM)** in `src/hqc256.rs` (1,481 lines, `#![no_std]`, zero `unsafe`, zero heap allocation, zero floats, zero reachable `div`/`rem`): Quasi-Cyclic Syndrome Decoding (`n = 57,637`, RS `[90, 32, 59]` + 5x duplicated RM(1,7), PK `7,237 B`, SK `32 B`, CT `14,421 B`, SS `32 B`). Compile-time derived `GF(2^8)` and Reed-Solomon tables, division-free Barrett reduction, space-efficient Karatsuba `GF(2)[X]` multiplication, 6-stage constant-shift barrel shifter (`ct_bit_u64`), constant-time Berlekamp-Massey / Chien / Forney decoding, and FO implicit rejection checking unused padding bits (`u[7204]`).
+- **x86_64 `PCLMULQDQ` carryless multiplication for HQC-5** in `src/simd.rs` (`hqc_schoolbook_mul_if_supported`, dispatched via runtime CPUID while keeping `src/hqc256.rs` 100% `unsafe`-free): 0.40 ms KeyGen / 0.75 ms Encaps / 1.48 ms Decaps on Intel Core i9-10850K (~46x faster than portable WASM), bit-exact vs scalar.
+- **Suite 5 (Four-Family Quad-Hybrid: `X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5`) & Suite 6 (Pure Code-Based HQC-5)** across `APQW` v1, `APQW` v2 CMT-4, `APQS` v1 streaming, opaque key slots, C ABI (`include/pqc_core.h`, 69 exports), JS/TS wrapper (`dist/pqc-wasm.mjs`, `dist/pqc-wasm.d.ts`), and offline `demo.html`. Even Suite 5's 128-byte concatenated KEM secret fits inside a single 136-byte KMAC256 SHAKE256 rate block (`133 <= 136` B).
+- **8th Parameter Rigidity Pillar (`0xff`)**: `src/rigidity.rs` verifies HQC-5 `GF(2^8)` primitivity/inverses, compile-time derived RS generator polynomial, RM(1,7) distance, and Barrett reduction. *(Note: `verifyParameterRigidity()` now expects `0xff` and reports `hqc256CodeBased`.)*
+- **Verification expansion**:
+  - **100/100 official NIST HQC-5 v5.1.0 KATs** + 40 implicit-rejection checks (`kats/nist-hqc5-kats.json`, `verify/gen_hqc_kats.mjs`) — **486/486** total KATs across 17 Ratchet Gates on both portable (`283.9 KB`) and SIMD128 (`323.0 KB`) `.wasm` builds.
+  - **8 new Lean 4.36.0 theorems (`63/63` total)** in `proofs/PqcCore/Hqc.lean`: parameter/Suite 5–6 sizes, unbiased rejection threshold, exact Barrett reduction `∀ x < 2^24`, `alpha = 0x03` order 255 in `GF(2^8)`, exhaustive Fermat inversion across all 256 field elements, exhaustive RM(1,7) `[128, 8, 64]` weight spectrum, and pairwise distinctness of all 27 domain labels.
+  - **4 new Kani CBMC proofs (`25/25` total)** in `src/kani_proofs.rs`: HQC-5 `barrett_reduce`, `gf_mul`/`gf_inverse`, `rm_encode_byte` weight spectrum, and 6-stage `ct_bit_u64` barrel shifter.
+  - **Live Valgrind 3.22.0 `ctgrind`**, **native RDTSCP & WASM `dudect`**, **WASM linear-memory zeroization canary**, **Miri Suite 5/6 FFI slot coverage (`19` tests)**, **73,003-case differential/adversarial fuzzer** (HQC-5 `PCLMULQDQ` vs scalar + Suite 5/6 APQW v1/v2), and **WASM + native benchmarks** all extended to cover HQC-5 and Suites 5–6.
+
+### Hardened
+
+- **Constant-time compiler-barrier hardening (`ct_nz_u32`, `ct_eq_u32`, `ct_ult_u32`)**: added intermediate/output `ct_barrier_u32` fences so LLVM cannot lower mask arithmetic into secret-dependent conditional moves (`cmov`).
+
 ## 1.2.1
 
 Hardening, side-channel closure, Miri FFI coverage, and repository-hygiene release. Fully backward-compatible with v1.0–v1.2.0.

@@ -7,8 +7,8 @@ const wasmBytes = fs.readFileSync(path.join(here, 'dist/pqc_core.wasm'));
 const wasmB64 = wasmBytes.toString('base64');
 
 // Proof counts shown in the header badge. Keep in step with proofs/VerifyAll.lean and `cargo kani`.
-const LEAN_THEOREMS = 55;
-const KANI_PROOFS = 21;
+const LEAN_THEOREMS = 63;
+const KANI_PROOFS = 25;
 
 // Inline local League Spartan & Fira Code woff2 fonts from ../lwe-demo/src/fonts if available
 let fontCss = '';
@@ -212,7 +212,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
       <span class="badge ok" id="b-imp">0 Host Imports</span>
       <span class="badge ok">${LEAN_THEOREMS} Lean 4 &middot; ${KANI_PROOFS} Kani Proofs</span>
       <span class="badge" id="b-rig">Rigidity: checking…</span>
-      <span class="badge pink">Interop: FIPS 203 / 204 / 205 &middot; ISO FrodoKEM</span>
+      <span class="badge pink">Interop: FIPS 203 / 204 / 205 &middot; ISO FrodoKEM &middot; NIST HQC-5</span>
     </div>
   </header>
 
@@ -232,9 +232,11 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
         <tr><td>2</td><td>X25519 + ML-KEM-1024</td><td>X25519 <b>and</b> Module-LWE are both broken</td><td>1,600 B / 1,600 B</td></tr>
         <tr><td>3</td><td>X25519 + ML-KEM-1024 + FrodoKEM-1344</td><td>X25519 <b>and</b> ML-KEM-1024 <b>and</b> FrodoKEM-1344 are all broken</td><td>23,120 B / 23,296 B</td></tr>
         <tr><td>4</td><td>FrodoKEM-1344</td><td>Plain LWE (no ring, no module structure) is broken</td><td>21,520 B / 21,696 B</td></tr>
+        <tr><td>5</td><td>X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5</td><td>Elliptic curves <b>and</b> structured lattices <b>and</b> plain LWE <b>and</b> code-based QCSD are all broken</td><td>30,357 B / 37,717 B</td></tr>
+        <tr><td>6</td><td>HQC-5 (NIST Round 4 v5.1.0)</td><td>Code-based QCSD (zero lattices, zero elliptic curves) is broken</td><td>7,237 B / 14,421 B</td></tr>
       </tbody>
     </table>
-    <div class="sub" style="max-width:none">Known limit, stated plainly: both post-quantum KEMs here are lattice-based. FrodoKEM removes the ring and module structure that structured-lattice cryptanalysis targets; it does not remove the lattice assumption itself, and a code-based KEM is not included yet. All suites also rely on Keccak (SHAKE, KMAC256) and AES-256-GCM. Signatures do have a non-lattice option: SLH-DSA-SHAKE-256s rests on hash functions only and is independent of ML-DSA-87.</div>
+    <div class="sub" style="max-width:none">Four independent hard-problem families: Suite 5 combines elliptic curves (X25519), structured lattices (ML-KEM-1024), unstructured plain LWE (FrodoKEM-1344), and code-based Quasi-Cyclic Syndrome Decoding (HQC-5). Suite 6 removes lattices and elliptic curves completely. All suites rely on Keccak (SHAKE, KMAC256) and AES-256-GCM. Signatures likewise span two independent families: ML-DSA-87 (Module-LWE) and SLH-DSA-SHAKE-256s (hash functions only).</div>
   </section>
 
   <div class="grid">
@@ -244,8 +246,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
         <div style="flex:1;min-width:200px">
           <label for="suite">Cipher Suite</label>
           <select id="suite">
+            <option value="5">5 &middot; Quad hybrid (4 families): X25519 + ML-KEM + FrodoKEM + HQC-5</option>
             <option value="3">3 &middot; Triple hybrid: X25519 + ML-KEM-1024 + FrodoKEM-1344</option>
             <option value="2">2 &middot; Hybrid: X25519 + ML-KEM-1024</option>
+            <option value="6">6 &middot; HQC-5 only (code-based; no lattices, no curves)</option>
             <option value="4">4 &middot; FrodoKEM-1344 only (no rings, no curves)</option>
             <option value="1">1 &middot; ML-KEM-1024 only (no curves)</option>
           </select>
@@ -289,7 +293,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
     <div class="row">
       <button id="btn-bench">Run Benchmark + Memory Zeroization Scan</button>
     </div>
-    <div class="out" id="bench-out">Measures real in-browser freestanding WASM latency (ML-KEM-1024, FrodoKEM-1344, the triple-hybrid vault, bitsliced AES-256-GCM, ML-DSA-87) and scans the entire WASM linear memory after decapsulation to confirm 0 surviving secret bytes.</div>
+    <div class="out" id="bench-out">Measures real in-browser freestanding WASM latency (ML-KEM-1024, FrodoKEM-1344, HQC-5, Suite 3 &amp; Suite 5 vaults, bitsliced AES-256-GCM, ML-DSA-87) and scans the entire WASM linear memory after decapsulation to confirm 0 surviving secret bytes.</div>
   </section>
 </div>
 
@@ -312,12 +316,15 @@ ${wrapperCode}
     ['ML-DSA-87 256 Zetas (1753^br8 mod q)', rig.pillars.mldsa87NttZetas],
     ['SLH-DSA-SHAKE-256s (Hash-Only, 0 Poly/EC)', rig.pillars.slhdsa256sHashOnly],
     ['FrodoKEM-1344 (Plain LWE, CDF + Decode Margin)', rig.pillars.frodokem1344UnstructuredLwe],
+    ['HQC-5 (Code-Based QCSD, GF256 + RS + RM)', rig.pillars.hqc256CodeBased],
   ];
   const SUITE_LABELS = {
     1: 'ML-KEM-1024 only',
     2: 'Hybrid X25519 + ML-KEM-1024',
     3: 'Triple hybrid X25519 + ML-KEM-1024 + FrodoKEM-1344',
     4: 'FrodoKEM-1344 only (plain LWE)',
+    5: 'Quad hybrid X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5',
+    6: 'HQC-5 only (code-based QCSD)',
   };
   document.getElementById('pillars').innerHTML = pillarRows
     .map(([label, ok]) => '<div class="pillar"><span>' + label + '</span><span class="st">' + (ok ? 'VERIFIED' : 'FAIL') + '</span></div>')
@@ -461,12 +468,24 @@ ${wrapperCode}
     bench('Suite 3 triple-hybrid Seal', 5, () => pqc.vaultSeal('benchmark payload', tkp.publicKey, { suite: 3, aad: 'bench' }));
     bench('Suite 3 triple-hybrid Open', 5, () => pqc.vaultOpen(tenv, tkp.secretKey, { suite: 3, aad: 'bench' }));
 
-    // Zeroization canary: decapsulate, then scan ENTIRE WASM linear memory for shared secret
+    const hkp = pqc.hqc256Keygen();
+    const henc = pqc.hqc256Encaps(hkp.publicKey);
+    const qkp = pqc.quadKeygen();
+    const qenv = pqc.vaultSeal('benchmark payload', qkp.publicKey, { suite: 5, aad: 'bench', version: 2 });
+    bench('NIST HQC-5 KeyGen', 3, () => pqc.hqc256Keygen());
+    bench('NIST HQC-5 Encaps', 3, () => pqc.hqc256Encaps(hkp.publicKey));
+    bench('NIST HQC-5 Decaps', 3, () => pqc.hqc256Decaps(henc.ciphertext, hkp.secretKey));
+    bench('Suite 5 quad-hybrid v2 Seal', 3, () => pqc.vaultSeal('benchmark payload', qkp.publicKey, { suite: 5, aad: 'bench', version: 2 }));
+    bench('Suite 5 quad-hybrid v2 Open', 3, () => pqc.vaultOpen(qenv, qkp.secretKey, { suite: 5, aad: 'bench', version: 2 }));
+
+    // Zeroization canary: decapsulate, then scan ENTIRE WASM linear memory for shared secrets
     const ss2 = pqc.mlkem1024Decaps(mct, mkp.secretKey);
     const fss2 = pqc.frodokem1344Decaps(fenc.ciphertext, fkp.secretKey);
-    const match = bytesToHex(ss2) === bytesToHex(mss) && bytesToHex(fss2) === bytesToHex(fenc.sharedSecret);
+    const hss2 = pqc.hqc256Decaps(henc.ciphertext, hkp.secretKey);
+    const match = bytesToHex(ss2) === bytesToHex(mss) && bytesToHex(fss2) === bytesToHex(fenc.sharedSecret) && bytesToHex(hss2) === bytesToHex(henc.sharedSecret);
     const mlkemLeak = pqc.scanMemoryForSecret(ss2);
-    const leakOffset = mlkemLeak !== -1 ? mlkemLeak : pqc.scanMemoryForSecret(fss2);
+    const frodoLeak = pqc.scanMemoryForSecret(fss2);
+    const leakOffset = mlkemLeak !== -1 ? mlkemLeak : (frodoLeak !== -1 ? frodoLeak : pqc.scanMemoryForSecret(hss2));
     lines.push('');
     lines.push('WASM Linear Memory Zeroization Canary: ' + (match && leakOffset === -1
       ? 'PASS — 0 secret bytes found across ' + Math.round(pqc.memoryByteLength() / 1024) + ' KB linear memory'

@@ -957,7 +957,25 @@ if (exp?.wasm_mlkem1024_decaps && exp?.wasm_wipe_arena && exp?.wasm_frodokem1344
         if (at !== -1) throw new Error(`FrodoKEM ${name} leaked in WASM linear memory at offset ${at}!`);
       }
     }
-    report.zeroize = { ok: true, detail: `0 secret bytes (ML-KEM and FrodoKEM shared secrets, FrodoKEM secret matrix) found across ${(fullMem.length / 1024).toFixed(0)} KB WASM linear memory after wipe` };
+    // Same scan for HQC-5: shared secret, 32-byte master secret seed, and 32-byte encaps message
+    // must not survive anywhere in WASM linear memory after wipe.
+    if (exp?.wasm_hqc256_decaps) {
+      const ha = new Arena();
+      const hseed = crypto.randomBytes(32), hrand = crypto.randomBytes(48);
+      const hsp = ha.write(hseed), hrp = ha.write(hrand);
+      const hpk = ha.alloc(7237), hsk = ha.alloc(32), hct = ha.alloc(14421), hss = ha.alloc(32), hss2 = ha.alloc(32);
+      exp.wasm_hqc256_keygen_internal(hsp, hpk, hsk);
+      exp.wasm_hqc256_encaps_internal(hpk, hrp, hct, hss);
+      exp.wasm_hqc256_decaps(hct, hsk, hss2);
+      const ss = ha.read(hss2, 32);
+      if (!eqBytes(ss, ha.read(hss, 32))) throw new Error('HQC-5 canary roundtrip mismatch');
+      exp.wasm_wipe_arena();
+      for (const [name, needle] of [['shared secret', ss], ['secret seed', hseed], ['encaps message', hrand.subarray(0, 32)]]) {
+        const at = scan(needle);
+        if (at !== -1) throw new Error(`HQC-5 ${name} leaked in WASM linear memory at offset ${at}!`);
+      }
+    }
+    report.zeroize = { ok: true, detail: `0 secret bytes (ML-KEM, FrodoKEM & HQC-5 shared secrets, secret matrix & seeds) found across ${(fullMem.length / 1024).toFixed(0)} KB WASM linear memory after wipe` };
   } catch (e) {
     report.zeroize = { ok: false, detail: e.message };
   }
@@ -1063,11 +1081,36 @@ if (exp?.wasm_mlkem1024_decaps && exp?.wasm_aes256_gcm_encrypt && exp?.wasm_x255
     const tFrodo = Math.abs(welchT(fValid, fBad));
     exp.wasm_wipe_arena();
 
+    // HQC-5 decapsulation: valid ciphertext vs tampered ciphertext (FO implicit rejection path)
+    const ha = new Arena();
+    const hk = JSON.parse(fs.readFileSync(path.join(katsDir, 'nist-hqc5-kats.json'), 'utf8')).vectors[0];
+    const hkg = ha.write(hexToBytes(hk.keygenRand)), henc = ha.write(hexToBytes(hk.encapsRand));
+    const hpk = ha.alloc(7237), hsk = ha.alloc(32), hctValid = ha.alloc(14421), hctBad = ha.alloc(14421), hout = ha.alloc(32);
+    exp.wasm_hqc256_keygen_internal(hkg, hpk, hsk);
+    exp.wasm_hqc256_encaps_internal(hpk, henc, hctValid, hout);
+    const hBadCt = ha.read(hctValid, 14421);
+    hBadCt[0] ^= 0xFF;
+    new Uint8Array(mem.buffer, hctBad, 14421).set(hBadCt);
+    for (let i = 0; i < 6; i++) exp.wasm_hqc256_decaps(i & 1 ? hctValid : hctBad, hsk, hout);
+    const hValid = [], hBad = [];
+    for (let i = 0; i < 60; i++) {
+      const flip = (i & 1) === 0;
+      const t0 = performance.now();
+      exp.wasm_hqc256_decaps(flip ? hctValid : hctBad, hsk, hout);
+      const t1 = performance.now();
+      exp.wasm_hqc256_decaps(flip ? hctBad : hctValid, hsk, hout);
+      const t2 = performance.now();
+      if (flip) { hValid.push(t1 - t0); hBad.push(t2 - t1); }
+      else { hBad.push(t1 - t0); hValid.push(t2 - t1); }
+    }
+    const tHqc = Math.abs(welchT(hValid, hBad));
+    exp.wasm_wipe_arena();
+
     const med = (arr) => arr.slice().sort((x, y) => x - y)[Math.floor(arr.length / 2)];
-    const ok = tKem < 4.5 && tX25519 < 4.5 && tFrodo < 4.5;
+    const ok = tKem < 4.5 && tX25519 < 4.5 && tFrodo < 4.5 && tHqc < 4.5;
     report.dudect = {
       ok,
-      detail: `ML-KEM decaps valid-vs-reject |t|=${tKem.toFixed(2)} (med=${med(validTimes).toFixed(3)}ms), FrodoKEM decaps valid-vs-reject |t|=${tFrodo.toFixed(2)} (med=${med(fValid).toFixed(3)}ms), X25519 |t|=${tX25519.toFixed(2)} (med=${med(xA).toFixed(3)}ms) [threshold <4.5, attempt ${attempt}/3]`,
+      detail: `ML-KEM |t|=${tKem.toFixed(2)} (${med(validTimes).toFixed(3)}ms), FrodoKEM |t|=${tFrodo.toFixed(2)} (${med(fValid).toFixed(2)}ms), HQC-5 |t|=${tHqc.toFixed(2)} (${med(hValid).toFixed(2)}ms), X25519 |t|=${tX25519.toFixed(2)} (${med(xA).toFixed(3)}ms) [threshold <4.5, attempt ${attempt}/3]`,
     };
     if (ok) break;
     }

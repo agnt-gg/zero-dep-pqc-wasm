@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Reproducible WebAssembly Benchmark Suite (Portable + SIMD128) for pqc_core v1.2.0.
+ * Reproducible WebAssembly Benchmark Suite (Portable + SIMD128) for pqc_core v1.3.0.
  * Measures median latency (ms) and throughput (MB/s for AES-256-GCM 64 KB) directly against
  * dist/pqc_core.wasm and dist/pqc_core_simd128.wasm under Node.js.
  */
@@ -84,6 +84,32 @@ function benchVariant(label, wasmFile) {
     results.suite3OpenMs = +bench(5, 25, () => { exp.wasm_vault_open(3, skp, 46320, envp, len1, 0, 0, outp, 64); }).toFixed(2);
     results.suite3V2SealMs = +bench(5, 25, () => { len2 = exp.wasm_vault_seal_v2(3, pkp, 23120, mp, 64, 0, 0, rp, env2p, envCap); }).toFixed(2);
     results.suite3V2OpenMs = +bench(5, 25, () => { exp.wasm_vault_open_v2(3, skp, 46320, env2p, len2, 0, 0, outp, 64); }).toFixed(2);
+  }
+
+  // HQC-5 (NIST Round 4 v5.1.0 Code-Based KEM)
+  {
+    const a = makeArena();
+    const kgp = a.write(new Uint8Array(32).fill(17));
+    const encp = a.write(new Uint8Array(48).fill(18));
+    const pkp = a.alloc(7237), skp = a.alloc(32), ctp = a.alloc(14421), ssp = a.alloc(32);
+    results.hqcKeygenMs = +bench(3, 15, () => exp.wasm_hqc256_keygen_internal(kgp, pkp, skp)).toFixed(2);
+    results.hqcEncapsMs = +bench(3, 15, () => exp.wasm_hqc256_encaps_internal(pkp, encp, ctp, ssp)).toFixed(2);
+    results.hqcDecapsMs = +bench(3, 15, () => exp.wasm_hqc256_decaps(ctp, skp, ssp)).toFixed(2);
+  }
+
+  // Suite 5 (Four-Family Quad-Hybrid) APQW v2 CMT-4 (64-byte payload)
+  {
+    const a = makeArena();
+    const sp = a.write(new Uint8Array(240).fill(19));
+    const pkp = a.alloc(30357), skp = a.alloc(46352);
+    exp.wasm_quad_keygen_internal(sp, pkp, skp);
+    const mp = a.write(new Uint8Array(64).fill(20));
+    const rp = a.write(new Uint8Array(64).fill(21));
+    const envCap = 8 + 37717 + 64 + 16 + 32;
+    const envp = a.alloc(envCap), outp = a.alloc(64);
+    let len = 0;
+    results.suite5V2SealMs = +bench(2, 10, () => { len = exp.wasm_vault_seal_v2(5, pkp, 30357, mp, 64, 0, 0, rp, envp, envCap); }).toFixed(2);
+    results.suite5V2OpenMs = +bench(2, 10, () => { exp.wasm_vault_open_v2(5, skp, 46352, envp, len, 0, 0, outp, 64); }).toFixed(2);
   }
 
   // X25519

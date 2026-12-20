@@ -451,9 +451,37 @@ static int run_dudect(size_t trials) {
     printf("  FrodoKEM-1344 decaps (valid vs FO-reject, %zu pairs): t = %+.2f (median %llu cyc)\n",
            f_trials, t_frodo, (unsigned long long)median_u64(ta, f_trials));
 
+    /* 5. HQC-5 decaps: valid CT vs tampered CT (FO implicit rejection path). */
+    size_t h_trials = trials < 1000 ? trials : 1000;
+    static uint8_t h_kg[32], h_enc[48], h_pk[7237], h_sk[32], h_ok[14421], h_bad[14421], h_ss[32];
+    static _Alignas(64) uint8_t h_buf[14421];
+    fill_rand(h_kg, 32); fill_rand(h_enc, 48);
+    wasm_hqc256_keygen_internal(h_kg, h_pk, h_sk);
+    wasm_hqc256_encaps_internal(h_pk, h_enc, h_ok, h_ss);
+    memcpy(h_bad, h_ok, sizeof(h_ok)); h_bad[123] ^= 0x55;
+    fill_balanced_orders(ord, h_trials);
+    for (size_t i = 0; i < 16; i++) {
+        memcpy(h_buf, (i & 1) ? h_bad : h_ok, sizeof(h_buf));
+        wasm_hqc256_decaps(h_buf, h_sk, h_ss);
+    }
+    for (size_t i = 0; i < h_trials; i++) {
+        for (int s = 0; s < 2; s++) {
+            int cls = s ^ ord[i];
+            memcpy(h_buf, cls == 0 ? h_ok : h_bad, sizeof(h_buf));
+            uint64_t t0 = rdtsc_start();
+            wasm_hqc256_decaps(h_buf, h_sk, h_ss);
+            uint64_t dt = rdtscp_end() - t0;
+            if (cls == 0) ta[i] = dt; else tb[i] = dt;
+        }
+    }
+    double t_hqc = paired_t_trimmed(ta, tb, h_trials);
+    printf("  HQC-5 decaps (valid vs FO-reject, %zu pairs):         t = %+.2f (median %llu cyc)\n",
+           h_trials, t_hqc, (unsigned long long)median_u64(ta, h_trials));
+
     free(p0); free(p1); free(pt_buf); free(cbuf);
     free(ord); free(ta); free(tb);
-    int pass = (fabs(t_kem) < 4.5 && fabs(t_x25519) < 4.5 && fabs(t_aes) < 4.5 && fabs(t_frodo) < 4.5);
+    int pass = (fabs(t_kem) < 4.5 && fabs(t_x25519) < 4.5 && fabs(t_aes) < 4.5 &&
+                fabs(t_frodo) < 4.5 && fabs(t_hqc) < 4.5);
     printf("[dudect] Overall (|t| < 4.5): %s\n", pass ? "PASS" : "WARN");
     return pass ? 0 : 1;
 }
@@ -555,6 +583,39 @@ static void run_bench(void) {
     for (int i = 0; i < N_FRODO; i++) wasm_vault_open_v2(3, t_sk, sizeof(t_sk), t_env, (size_t)t_len, NULL, 0, t_out, sizeof(t_out));
     dt = now_sec() - t0;
     printf("  Suite 3 v2 CMT4 Open : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_FRODO, N_FRODO / dt);
+
+    static uint8_t h_kg2[32] = {31}, h_enc2[48] = {32}, h_pk2[7237], h_sk2[32], h_ct2[14421];
+    uint8_t h_ss2[32];
+    int N_HQC = 100;
+    t0 = now_sec();
+    for (int i = 0; i < N_HQC; i++) wasm_hqc256_keygen_internal(h_kg2, h_pk2, h_sk2);
+    dt = now_sec() - t0;
+    printf("  HQC-5 KeyGen         : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_HQC, N_HQC / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_HQC; i++) wasm_hqc256_encaps_internal(h_pk2, h_enc2, h_ct2, h_ss2);
+    dt = now_sec() - t0;
+    printf("  HQC-5 Encaps         : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_HQC, N_HQC / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_HQC; i++) wasm_hqc256_decaps(h_ct2, h_sk2, h_ss2);
+    dt = now_sec() - t0;
+    printf("  HQC-5 Decaps         : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_HQC, N_HQC / dt);
+
+    static uint8_t q_seed[240] = {33}, q_pk[30357], q_sk[46352], q_env[37717 + 256];
+    uint8_t q_rand[64] = {34}, q_msg[64] = "benchmark-message-quad-hybrid", q_out[64];
+    wasm_quad_keygen_internal(q_seed, q_pk, q_sk);
+    int32_t q_len = 0;
+    int N_QUAD = 50;
+    t0 = now_sec();
+    for (int i = 0; i < N_QUAD; i++) q_len = wasm_vault_seal_v2(5, q_pk, sizeof(q_pk), q_msg, 64, NULL, 0, q_rand, q_env, sizeof(q_env));
+    dt = now_sec() - t0;
+    printf("  Suite 5 v2 CMT4 Seal : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_QUAD, N_QUAD / dt);
+
+    t0 = now_sec();
+    for (int i = 0; i < N_QUAD; i++) wasm_vault_open_v2(5, q_sk, sizeof(q_sk), q_env, (size_t)q_len, NULL, 0, q_out, sizeof(q_out));
+    dt = now_sec() - t0;
+    printf("  Suite 5 v2 CMT4 Open : %.4f ms (%.0f ops/s)\n", dt * 1e3 / N_QUAD, N_QUAD / dt);
 
     static uint8_t hs_seed[128] = {21}, hs_pk[2656], hs_sk[5024], hs_sig[34419];
     uint8_t hs_rand[64] = {22};

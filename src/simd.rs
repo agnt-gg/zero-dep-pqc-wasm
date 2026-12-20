@@ -2,6 +2,7 @@
 //!
 //! - `x86_64` runtime CPUID dispatch (no `std` required):
 //!   - AES-NI + PCLMULQDQ: 4-block-pipelined AES-256-GCM + constant-time Guéron GHASH
+//!   - PCLMULQDQ: constant-time GF(2)[X] carryless schoolbook base case for HQC-5 Karatsuba
 //!   - AVX2: 16-lane `i16` ML-KEM-1024 NTT / Barrett / poly ops, and
 //!           8-lane `i32` ML-DSA-87 Montgomery pointwise / NTT / freeze ops
 //! - `wasm32` (`+simd128`): 8-lane `i16x8` ML-KEM and 4-lane `i32x4` ML-DSA ops
@@ -586,6 +587,46 @@ pub mod x86 {
             len >>= 1;
         }
         k
+    }
+
+    // -----------------------------------------------------------------------
+    // PCLMULQDQ Carryless GF(2)[X] Base-Case Multiplication for HQC-5
+    // -----------------------------------------------------------------------
+
+    #[target_feature(enable = "pclmulqdq,sse2")]
+    unsafe fn hqc_schoolbook_mul_pclmul(r: &mut [u64], a: &[u64], b: &[u64]) {
+        let n = a.len();
+        let mut i = 0;
+        while i < 2 * n {
+            r[i] = 0;
+            i += 1;
+        }
+        let mut i = 0;
+        while i < n {
+            let va = _mm_set_epi64x(0, a[i] as i64);
+            let mut j = 0;
+            while j < n {
+                let vb = _mm_set_epi64x(0, b[j] as i64);
+                let prod = _mm_clmulepi64_si128(va, vb, 0x00);
+                let lo = _mm_cvtsi128_si64(prod) as u64;
+                let hi = _mm_cvtsi128_si64(_mm_srli_si128(prod, 8)) as u64;
+                r[i + j] ^= lo;
+                r[i + j + 1] ^= hi;
+                j += 1;
+            }
+            i += 1;
+        }
+    }
+
+    /// Safe runtime-dispatched PCLMULQDQ carryless schoolbook multiply for HQC-5.
+    /// Returns `true` if hardware PCLMULQDQ was used, `false` to fall back to scalar.
+    #[inline]
+    pub fn hqc_schoolbook_mul_if_supported(r: &mut [u64], a: &[u64], b: &[u64]) -> bool {
+        if a.len() != b.len() || r.len() < 2 * a.len() || !has_aesni_pclmul() {
+            return false;
+        }
+        unsafe { hqc_schoolbook_mul_pclmul(r, a, b) };
+        true
     }
 }
 

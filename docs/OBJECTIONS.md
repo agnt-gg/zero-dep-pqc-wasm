@@ -44,11 +44,9 @@ Sources: [IBM Research](https://research.ibm.com/blog/anthropic-pqc-security), [
 
 ### "FrodoKEM is still a lattice scheme. You have not diversified anything."
 
-Half right. FrodoKEM removes the ring and module structure, which is the specific thing structured-lattice cryptanalysis exploits. It does not remove the lattice assumption. A general advance against Learning With Errors would affect ML-KEM and FrodoKEM together, and in Suite 3 only X25519 would remain, which a large quantum computer breaks.
+That was true in v1.1--v1.2. FrodoKEM removes the ring and module structure that structured-lattice cryptanalysis targets, but it does not remove the lattice assumption itself.
 
-A code-based KEM would add an assumption with a different mathematical basis. None is implemented here yet. Classic McEliece's public keys are about a megabyte, which does not fit this module's fixed-arena design; HQC is the more likely addition. Until then, the README lists this under known limits.
-
-For signatures the diversity is real today: SLH-DSA depends on hash functions only.
+As of **v1.3.0**, `pqc_core` ships **NIST Round 4 HQC-5 (v5.1.0)** — a code-based KEM resting on Quasi-Cyclic Syndrome Decoding (QCSD) over GF(2)[X], completely independent of both lattices and elliptic curves. **Suite 5 (Quad-Hybrid)** combines four independent hard-problem families (`X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5`), and **Suite 6 (Pure HQC-5)** removes lattices and elliptic curves completely. For signatures, SLH-DSA likewise provides a non-lattice (hash-only) fallback.
 
 ### "In Suite 3, if plain LWE falls then ML-KEM falls with it. Why carry both?"
 
@@ -70,7 +68,7 @@ KMAC256(key    = ss_mlkem || ss_frodo || ss_x25519,
         custom = a string unique to the suite and format)
 ```
 
-The secrets have fixed lengths, so the concatenation is unambiguous. Binding every ciphertext and every public key into the derivation means an attacker cannot substitute one component's ciphertext or key and still arrive at the same envelope key. Each suite and each format uses a different customization string; a Lean theorem checks that all eleven strings in use are distinct.
+The secrets have fixed lengths, so the concatenation is unambiguous. Even for Suite 5 (Quad-Hybrid, 128 bytes of concatenated KEM secrets), KMAC256's key block (`left_encode(136) || left_encode(1024) || K` = 133 B) still fits strictly inside one 136-byte SHAKE256 rate block. Binding every ciphertext and every public key into the derivation means an attacker cannot substitute one component's ciphertext or key and still arrive at the same envelope key. Each suite and each format uses a different customization string; a Lean theorem checks that all 27 domain strings in use are pairwise distinct.
 
 The security argument is the standard one for concatenation combiners: if KMAC256 behaves as a random oracle, the output is unpredictable provided at least one input secret is. That argument is not machine-checked here. We state it as an assumption.
 
@@ -109,15 +107,15 @@ Agreed, and the documentation no longer uses that phrase for the library as a wh
 - **Lean** proves mathematical facts the code depends on: that parameters are what they are claimed to be, that reductions are congruent, that compression is exact, that the FrodoKEM sampler stays in range and its decoder tolerates exactly the stated noise.
 - **Kani** proves properties of the real Rust functions over every possible input, at the bit level.
 
-What does not exist is a proof that the complete Rust implementations are equivalent to the FIPS or ISO specifications. That rests on 386 official test vectors and differential testing. Projects that extract Rust into a proof assistant go further than this one does, and we recommend them where that assurance is required.
+What does not exist is a proof that the complete Rust implementations are equivalent to the FIPS, ISO, or NIST Round 4 specifications. That rests on 486 official test vectors and 73,003 differential fuzz cases. Projects that extract Rust into a proof assistant go further than this one does, and we recommend them where that assurance is required.
 
-### "Three of your seven 'rigidity pillars' just compare constants with themselves."
+### "Three of your 'rigidity pillars' just compare constants with themselves."
 
-That was a fair reading of version 1.0. As of 1.1 the documentation separates pillars that derive a table from a formula (Keccak, the AES S-box, both sets of NTT constants) from pillars that check consistency (Curve25519, SLH-DSA, FrodoKEM). The Curve25519 pillar now also reproduces the RFC 7748 test vector inside the module, which fails if the prime, the coefficient or the ladder deviates. The full input ranges for the FrodoKEM sampler and decoder are proven in Lean and Kani; the runtime pillar checks the boundaries.
+That was a fair reading of version 1.0. As of v1.1--v1.3 the documentation separates pillars that derive tables from defining formulas (Keccak, the AES S-box, both sets of NTT constants, and HQC-5's GF(2^8) / Reed-Solomon tables) from pillars that check consistency (Curve25519, SLH-DSA, FrodoKEM). The Curve25519 pillar reproduces the RFC 7748 test vector inside the module, and the full input ranges for the FrodoKEM sampler/decoder and HQC-5 Barrett/GF(2^8)/RM(1,7) arithmetic are proven in Lean and Kani.
 
 ### "Valgrind says clean. Did you declassify your way there?"
 
-There are nine declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the commitment verdict in the three envelope formats (`APQW` v1, `APQW` v2 CMT-4, and `APQS` v1), the X25519 all-zero check, and three sites in `mldsa87.rs` (single-block completion of `sample_in_ball_ct` which holds with probability `> 1 - 10^-35`, the public Fiat-Shamir accept/reject verdict per attempt, and the hint bits of the already-accepted public signature in `pack_hints`). With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, ML-DSA-87 signing, FrodoKEM key generation, encapsulation and both decapsulation paths, or `APQW` v1/v2 hybrid and triple-hybrid opens. CI runs it with a failing exit code.
+There are ten declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the commitment verdict in the three envelope formats (`APQW` v1, `APQW` v2 CMT-4, and `APQS` v1), the X25519 all-zero check, three sites in `mldsa87.rs` (single-block completion of `sample_in_ball_ct` which holds with probability `> 1 - 10^-35`, the public Fiat-Shamir accept/reject verdict per attempt, and the hint bits of the already-accepted public signature in `pack_hints`), and one site in `hqc256.rs` (`vect_sample_fixed_weight1` rejection-sampling acceptance during key generation, inherent to the NIST HQC spec). With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, ML-DSA-87 signing, FrodoKEM, HQC-5 (keygen, encaps and both decaps paths), or `APQW` v1/v2 hybrid, triple-hybrid, and quad-hybrid opens. CI runs it with a failing exit code.
 
 ML-DSA keygen (`sample_s_poly` nibble rejection `< 15`, inherent to FIPS 204) is not taint-tracked; see `docs/AUDIT-READINESS.md`.
 
