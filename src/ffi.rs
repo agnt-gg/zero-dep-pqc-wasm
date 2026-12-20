@@ -560,6 +560,106 @@ pub extern "C" fn wasm_frodokem1344_decaps(
 }
 
 // -----------------------------------------------------------------------
+// NIST Round 4 HQC-5 (v5.1.0 Code-Based KEM) Exports
+// -----------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn wasm_hqc256_keygen_internal(
+    seed32_ptr: *const u8,
+    pk_ptr: *mut u8,
+    sk_ptr: *mut u8,
+) -> i32 {
+    let ins = [(seed32_ptr, hqc256::KEYGEN_RAND_BYTES)];
+    if !out_disjoint(pk_ptr, hqc256::PK_BYTES, &ins)
+        || !out_disjoint(sk_ptr, hqc256::SK_BYTES, &ins)
+        || ranges_overlap(
+            pk_ptr as *const u8,
+            hqc256::PK_BYTES,
+            sk_ptr as *const u8,
+            hqc256::SK_BYTES,
+        )
+    {
+        return ERR_INVALID_PTR;
+    }
+    let (seed, pk, sk) = unsafe {
+        match (
+            as_array::<{ hqc256::KEYGEN_RAND_BYTES }>(seed32_ptr),
+            as_array_mut::<{ hqc256::PK_BYTES }>(pk_ptr),
+            as_array_mut::<{ hqc256::SK_BYTES }>(sk_ptr),
+        ) {
+            (Some(r), Some(p), Some(s)) => (r, p, s),
+            _ => return ERR_INVALID_PTR,
+        }
+    };
+    hqc256::keygen_internal(seed, pk, sk);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_hqc256_encaps_internal(
+    pk_ptr: *const u8,
+    rand48_ptr: *const u8,
+    ct_ptr: *mut u8,
+    ss_ptr: *mut u8,
+) -> i32 {
+    let ins = [
+        (pk_ptr, hqc256::PK_BYTES),
+        (rand48_ptr, hqc256::ENCAPS_RAND_BYTES),
+    ];
+    if !out_disjoint(ct_ptr, hqc256::CT_BYTES, &ins)
+        || !out_disjoint(ss_ptr, hqc256::SS_BYTES, &ins)
+        || ranges_overlap(
+            ct_ptr as *const u8,
+            hqc256::CT_BYTES,
+            ss_ptr as *const u8,
+            hqc256::SS_BYTES,
+        )
+    {
+        return ERR_INVALID_PTR;
+    }
+    let (pk, r, ct, ss) = unsafe {
+        match (
+            as_array::<{ hqc256::PK_BYTES }>(pk_ptr),
+            as_array::<{ hqc256::ENCAPS_RAND_BYTES }>(rand48_ptr),
+            as_array_mut::<{ hqc256::CT_BYTES }>(ct_ptr),
+            as_array_mut::<{ hqc256::SS_BYTES }>(ss_ptr),
+        ) {
+            (Some(p), Some(r), Some(c), Some(s)) => (p, r, c, s),
+            _ => return ERR_INVALID_PTR,
+        }
+    };
+    hqc256::encaps_internal(pk, r, ct, ss);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_hqc256_decaps(
+    ct_ptr: *const u8,
+    sk_ptr: *const u8,
+    ss_ptr: *mut u8,
+) -> i32 {
+    if !out_disjoint(
+        ss_ptr,
+        hqc256::SS_BYTES,
+        &[(ct_ptr, hqc256::CT_BYTES), (sk_ptr, hqc256::SK_BYTES)],
+    ) {
+        return ERR_INVALID_PTR;
+    }
+    let (ct, sk, ss) = unsafe {
+        match (
+            as_array::<{ hqc256::CT_BYTES }>(ct_ptr),
+            as_array::<{ hqc256::SK_BYTES }>(sk_ptr),
+            as_array_mut::<{ hqc256::SS_BYTES }>(ss_ptr),
+        ) {
+            (Some(c), Some(k), Some(s)) => (c, k, s),
+            _ => return ERR_INVALID_PTR,
+        }
+    };
+    hqc256::decapsulate(ct, sk, ss);
+    0
+}
+
+// -----------------------------------------------------------------------
 // FIPS 204 ML-DSA-87 Exports
 // -----------------------------------------------------------------------
 
@@ -1033,6 +1133,38 @@ pub extern "C" fn wasm_triple_keygen_internal(
         }
     };
     envelope::triple_keygen_internal(seed, pk, sk);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_quad_keygen_internal(
+    seed240_ptr: *const u8,
+    pk_ptr: *mut u8,
+    sk_ptr: *mut u8,
+) -> i32 {
+    let ins = [(seed240_ptr, envelope::QUAD_SEED_BYTES)];
+    if !out_disjoint(pk_ptr, envelope::QUAD_PK_BYTES, &ins)
+        || !out_disjoint(sk_ptr, envelope::QUAD_SK_BYTES, &ins)
+        || ranges_overlap(
+            pk_ptr as *const u8,
+            envelope::QUAD_PK_BYTES,
+            sk_ptr as *const u8,
+            envelope::QUAD_SK_BYTES,
+        )
+    {
+        return ERR_INVALID_PTR;
+    }
+    let (seed, pk, sk) = unsafe {
+        match (
+            as_array::<{ envelope::QUAD_SEED_BYTES }>(seed240_ptr),
+            as_array_mut::<{ envelope::QUAD_PK_BYTES }>(pk_ptr),
+            as_array_mut::<{ envelope::QUAD_SK_BYTES }>(sk_ptr),
+        ) {
+            (Some(s), Some(p), Some(k)) => (s, p, k),
+            _ => return ERR_INVALID_PTR,
+        }
+    };
+    envelope::quad_keygen_internal(seed, pk, sk);
     0
 }
 
@@ -1528,9 +1660,11 @@ const SLOT_HYBRID_SK: u8 = 2;
 const SLOT_MLDSA87_SK: u8 = 3;
 const SLOT_TRIPLE_SK: u8 = 4;
 const SLOT_FRODO_SK: u8 = 5;
+const SLOT_QUAD_SK: u8 = 6;
+const SLOT_HQC_SK: u8 = 7;
 
-/// Largest secret key any slot can hold (Suite 3 triple-hybrid).
-const SLOT_CAPACITY: usize = envelope::TRIPLE_SK_BYTES;
+/// Largest secret key any slot can hold (Suite 5 quad-hybrid).
+const SLOT_CAPACITY: usize = envelope::QUAD_SK_BYTES;
 
 struct KeySlot {
     kind: u8,
@@ -1667,7 +1801,12 @@ pub extern "C" fn wasm_slot_keygen_vault_v2(
                 Ok(p) => p,
                 Err(_) => return -2,
             };
-        envelope::triple_keygen_internal(seed_arr, pk_arr, &mut slot.data);
+        let sk_arr: &mut [u8; envelope::TRIPLE_SK_BYTES] =
+            match (&mut slot.data[0..envelope::TRIPLE_SK_BYTES]).try_into() {
+                Ok(s) => s,
+                Err(_) => return -2,
+            };
+        envelope::triple_keygen_internal(seed_arr, pk_arr, sk_arr);
         slot.kind = SLOT_TRIPLE_SK;
         slot.len = envelope::TRIPLE_SK_BYTES;
         envelope::TRIPLE_PK_BYTES as i32
@@ -1693,6 +1832,45 @@ pub extern "C" fn wasm_slot_keygen_vault_v2(
         slot.kind = SLOT_FRODO_SK;
         slot.len = frodokem1344::SK_BYTES;
         frodokem1344::PK_BYTES as i32
+    } else if suite == envelope::SUITE_QUAD_HYBRID {
+        let seed_arr: &[u8; envelope::QUAD_SEED_BYTES] = match seed.try_into() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        if pk_out.len() < envelope::QUAD_PK_BYTES {
+            return -2;
+        }
+        let pk_arr: &mut [u8; envelope::QUAD_PK_BYTES] =
+            match (&mut pk_out[0..envelope::QUAD_PK_BYTES]).try_into() {
+                Ok(p) => p,
+                Err(_) => return -2,
+            };
+        envelope::quad_keygen_internal(seed_arr, pk_arr, &mut slot.data);
+        slot.kind = SLOT_QUAD_SK;
+        slot.len = envelope::QUAD_SK_BYTES;
+        envelope::QUAD_PK_BYTES as i32
+    } else if suite == envelope::SUITE_PURE_HQC256 {
+        let seed_arr: &[u8; hqc256::KEYGEN_RAND_BYTES] = match seed.try_into() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        if pk_out.len() < hqc256::PK_BYTES {
+            return -2;
+        }
+        let pk_arr: &mut [u8; hqc256::PK_BYTES] =
+            match (&mut pk_out[0..hqc256::PK_BYTES]).try_into() {
+                Ok(p) => p,
+                Err(_) => return -2,
+            };
+        let sk_arr: &mut [u8; hqc256::SK_BYTES] =
+            match (&mut slot.data[0..hqc256::SK_BYTES]).try_into() {
+                Ok(s) => s,
+                Err(_) => return -2,
+            };
+        hqc256::keygen_internal(seed_arr, pk_arr, sk_arr);
+        slot.kind = SLOT_HQC_SK;
+        slot.len = hqc256::SK_BYTES;
+        hqc256::PK_BYTES as i32
     } else {
         -1
     }
@@ -1762,6 +1940,8 @@ pub extern "C" fn wasm_slot_vault_open(
         envelope::SUITE_HYBRID_X25519_MLKEM1024 => SLOT_HYBRID_SK,
         envelope::SUITE_TRIPLE_HYBRID => SLOT_TRIPLE_SK,
         envelope::SUITE_PURE_FRODOKEM1344 => SLOT_FRODO_SK,
+        envelope::SUITE_QUAD_HYBRID => SLOT_QUAD_SK,
+        envelope::SUITE_PURE_HQC256 => SLOT_HQC_SK,
         _ => return -3,
     };
     if slot.kind != expected_kind {
@@ -1805,6 +1985,8 @@ pub extern "C" fn wasm_slot_vault_open_v2(
         envelope::SUITE_HYBRID_X25519_MLKEM1024 => SLOT_HYBRID_SK,
         envelope::SUITE_TRIPLE_HYBRID => SLOT_TRIPLE_SK,
         envelope::SUITE_PURE_FRODOKEM1344 => SLOT_FRODO_SK,
+        envelope::SUITE_QUAD_HYBRID => SLOT_QUAD_SK,
+        envelope::SUITE_PURE_HQC256 => SLOT_HQC_SK,
         _ => return -3,
     };
     if slot.kind != expected_kind {
@@ -1877,6 +2059,8 @@ pub(crate) fn test_populate_vault_slot_raw(slot_id: usize, suite: u8) {
     let (kind, len) = match suite {
         envelope::SUITE_TRIPLE_HYBRID => (SLOT_TRIPLE_SK, envelope::TRIPLE_SK_BYTES),
         envelope::SUITE_PURE_FRODOKEM1344 => (SLOT_FRODO_SK, frodokem1344::SK_BYTES),
+        envelope::SUITE_QUAD_HYBRID => (SLOT_QUAD_SK, envelope::QUAD_SK_BYTES),
+        envelope::SUITE_PURE_HQC256 => (SLOT_HQC_SK, hqc256::SK_BYTES),
         _ => panic!("unsupported suite for raw slot population"),
     };
     unsafe {

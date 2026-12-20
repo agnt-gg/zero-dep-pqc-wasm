@@ -5,11 +5,13 @@ export declare const PARAMS: Readonly<{
   hybrid: { pkBytes: 1600; skBytes: 3232; ctBytes: 1600; ssBytes: 32 };
   frodokem1344: { pkBytes: 21520; skBytes: 43088; ctBytes: 21696; ssBytes: 32; keygenRandBytes: 112; encapsRandBytes: 96 };
   triple: { pkBytes: 23120; skBytes: 46320; ctBytes: 23296; seedBytes: 208 };
+  hqc256: { pkBytes: 7237; skBytes: 32; ctBytes: 14421; ssBytes: 32; keygenRandBytes: 32; encapsRandBytes: 48 };
+  quad: { pkBytes: 30357; skBytes: 46352; ctBytes: 37717; seedBytes: 240 };
   mldsa87: { pkBytes: 2592; skBytes: 4896; sigBytes: 4627 };
   slhdsa256s: { pkBytes: 64; skBytes: 128; sigBytes: 29792 };
   hybridSig: { pkBytes: 2656; skBytes: 5024; sigBytes: 34419; seedBytes: 128; randBytes: 64 };
-  suite: { PURE_MLKEM1024: 1; HYBRID_X25519_MLKEM1024: 2; TRIPLE_HYBRID: 3; PURE_FRODOKEM1344: 4 };
-  stream: { pureHeaderBytes: 1608; hybridHeaderBytes: 1640; tripleHeaderBytes: 23336; frodoHeaderBytes: 21736; tagBytes: 16 };
+  suite: { PURE_MLKEM1024: 1; HYBRID_X25519_MLKEM1024: 2; TRIPLE_HYBRID: 3; PURE_FRODOKEM1344: 4; QUAD_HYBRID: 5; PURE_HQC256: 6 };
+  stream: { pureHeaderBytes: 1608; hybridHeaderBytes: 1640; tripleHeaderBytes: 23336; frodoHeaderBytes: 21736; quadHeaderBytes: 37757; hqcHeaderBytes: 14461; tagBytes: 16 };
   maxKeySlots: 8;
 }>;
 
@@ -17,8 +19,10 @@ export declare const PARAMS: Readonly<{
  * Vault suite identifier.
  * 1: ML-KEM-1024. 2: X25519 + ML-KEM-1024. 3: X25519 + ML-KEM-1024 + FrodoKEM-1344.
  * 4: FrodoKEM-1344 only (no elliptic curves, no polynomial rings).
+ * 5: X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5 (four independent hard-problem families).
+ * 6: HQC-5 only (code-based QCSD; no lattices, no elliptic curves).
  */
-export type SuiteId = 1 | 2 | 3 | 4;
+export type SuiteId = 1 | 2 | 3 | 4 | 5 | 6;
 
 /** Public key, secret key and KEM ciphertext sizes for a suite. */
 export declare function suiteParams(suite: SuiteId): { pkBytes: number; skBytes: number; ctBytes: number };
@@ -49,6 +53,7 @@ export interface RigidityReport {
     mldsa87NttZetas: boolean;
     slhdsa256sHashOnly: boolean;
     frodokem1344UnstructuredLwe: boolean;
+    hqc256CodeBased: boolean;
   };
 }
 
@@ -85,7 +90,11 @@ export interface PqcWasmInstance {
   frodokem1344Decaps(ciphertext: BytesInput, secretKey: BytesInput): Uint8Array;
 
   tripleKeygen(seed208?: BytesInput): KeyPair;
-  /** Key generation for any suite. Seed lengths: 64 (suite 1), 96 (suite 2), 208 (suite 3), 112 (suite 4). */
+  hqc256Keygen(seed32?: BytesInput): KeyPair;
+  hqc256Encaps(publicKey: BytesInput, rand48?: BytesInput): { ciphertext: Uint8Array; sharedSecret: Uint8Array };
+  hqc256Decaps(ciphertext: BytesInput, secretKey: BytesInput): Uint8Array;
+  quadKeygen(seed240?: BytesInput): KeyPair;
+  /** Key generation for any suite. Seed lengths: 64 (suite 1), 96 (suite 2), 208 (suite 3), 112 (suite 4), 240 (suite 5), 32 (suite 6). */
   keygen(suite?: SuiteId, seed?: BytesInput | null): KeyPair;
 
   vaultSeal(plaintext: BytesInput, publicKey: BytesInput, opts?: { suite?: SuiteId; aad?: BytesInput }): Uint8Array;

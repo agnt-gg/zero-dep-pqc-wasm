@@ -1,6 +1,6 @@
 //! Key-Committing Authenticated Post-Quantum Vault Envelope (`APQW` v1 & `APQS` v1 Streaming).
 //!
-//! Supports four assumption-diverse cryptographic suites:
+//! Supports six assumption-diverse cryptographic suites:
 //! - Suite 1 (`SUITE_PURE_MLKEM1024`): Pure structured-lattice PQ (FIPS 203 ML-KEM-1024; zero EC).
 //! - Suite 2 (`SUITE_HYBRID_X25519_MLKEM1024`): Rigid Curve25519 + ML-KEM-1024.
 //! - Suite 3 (`SUITE_TRIPLE_HYBRID`): Conservative Triple-Hybrid
@@ -9,6 +9,12 @@
 //!   and plain unstructured ring-degree-1 LWE).
 //! - Suite 4 (`SUITE_PURE_FRODOKEM1344`): Pure unstructured-LWE PQ
 //!   (ISO/BSI FrodoKEM-1344-SHAKE only; zero elliptic curves, zero polynomial rings, zero NTT).
+//! - Suite 5 (`SUITE_QUAD_HYBRID`): Four-Family Quad-Hybrid
+//!   (Curve25519 + ML-KEM-1024 + FrodoKEM-1344-SHAKE + HQC-5). Requires breaking four
+//!   independent hard-problem families simultaneously (elliptic curves, structured module
+//!   lattices, unstructured LWE, and quasi-cyclic binary error-correcting codes).
+//! - Suite 6 (`SUITE_PURE_HQC256`): Pure code-based PQ
+//!   (NIST Round 4 HQC-5 only; zero lattices, zero elliptic curves).
 //!
 //! Security properties:
 //! - MAL-BIND-K-CT & BIND-K-PK KEM combiner via SP 800-185 KMAC256 (binds header,
@@ -20,6 +26,7 @@
 use crate::aes_gcm::{aes256_gcm_decrypt, aes256_gcm_encrypt};
 use crate::ct::{copy_bytes, ct_eq, ct_zeroize, declassify_u8};
 use crate::frodokem1344;
+use crate::hqc256;
 use crate::keccak::Kmac256;
 use crate::mlkem1024;
 use crate::secret::SecretBuf;
@@ -34,6 +41,8 @@ pub const SUITE_PURE_MLKEM1024: u8 = 1;
 pub const SUITE_HYBRID_X25519_MLKEM1024: u8 = 2;
 pub const SUITE_TRIPLE_HYBRID: u8 = 3;
 pub const SUITE_PURE_FRODOKEM1344: u8 = 4;
+pub const SUITE_QUAD_HYBRID: u8 = 5;
+pub const SUITE_PURE_HQC256: u8 = 6;
 
 pub const HEADER_BYTES: usize = 8;
 pub const GCM_TAG_BYTES: usize = 16;
@@ -50,12 +59,19 @@ pub const TRIPLE_SK_BYTES: usize = HYBRID_SK_BYTES + frodokem1344::SK_BYTES; // 
 pub const TRIPLE_CT_BYTES: usize = HYBRID_CT_BYTES + frodokem1344::CT_BYTES; // 23_296
 pub const TRIPLE_SEED_BYTES: usize = 96 + frodokem1344::KEYGEN_RAND_BYTES; // 208
 
+pub const QUAD_PK_BYTES: usize = TRIPLE_PK_BYTES + hqc256::PK_BYTES; // 30_357
+pub const QUAD_SK_BYTES: usize = TRIPLE_SK_BYTES + hqc256::SK_BYTES; // 46_352
+pub const QUAD_CT_BYTES: usize = TRIPLE_CT_BYTES + hqc256::CT_BYTES; // 37_717
+pub const QUAD_SEED_BYTES: usize = TRIPLE_SEED_BYTES + hqc256::KEYGEN_RAND_BYTES; // 240
+
 pub const STREAM_PURE_HEADER_BYTES: usize = HEADER_BYTES + mlkem1024::CT_BYTES + COMMIT_TAG_BYTES;
 pub const STREAM_HYBRID_HEADER_BYTES: usize = HEADER_BYTES + HYBRID_CT_BYTES + COMMIT_TAG_BYTES;
 pub const STREAM_TRIPLE_HEADER_BYTES: usize = HEADER_BYTES + TRIPLE_CT_BYTES + COMMIT_TAG_BYTES;
 pub const STREAM_FRODO_HEADER_BYTES: usize = HEADER_BYTES + frodokem1344::CT_BYTES + COMMIT_TAG_BYTES;
+pub const STREAM_QUAD_HEADER_BYTES: usize = HEADER_BYTES + QUAD_CT_BYTES + COMMIT_TAG_BYTES;
+pub const STREAM_HQC_HEADER_BYTES: usize = HEADER_BYTES + hqc256::CT_BYTES + COMMIT_TAG_BYTES;
 
-/// Return `(pk_len, sk_len, kem_ct_len)` for a valid suite ID `1..=4`.
+/// Return `(pk_len, sk_len, kem_ct_len)` for a valid suite ID `1..=6`.
 #[inline]
 pub fn suite_sizes(suite: u8) -> Option<(usize, usize, usize)> {
     match suite {
@@ -63,6 +79,8 @@ pub fn suite_sizes(suite: u8) -> Option<(usize, usize, usize)> {
         SUITE_HYBRID_X25519_MLKEM1024 => Some((HYBRID_PK_BYTES, HYBRID_SK_BYTES, HYBRID_CT_BYTES)),
         SUITE_TRIPLE_HYBRID => Some((TRIPLE_PK_BYTES, TRIPLE_SK_BYTES, TRIPLE_CT_BYTES)),
         SUITE_PURE_FRODOKEM1344 => Some((frodokem1344::PK_BYTES, frodokem1344::SK_BYTES, frodokem1344::CT_BYTES)),
+        SUITE_QUAD_HYBRID => Some((QUAD_PK_BYTES, QUAD_SK_BYTES, QUAD_CT_BYTES)),
+        SUITE_PURE_HQC256 => Some((hqc256::PK_BYTES, hqc256::SK_BYTES, hqc256::CT_BYTES)),
         _ => None,
     }
 }
@@ -119,6 +137,30 @@ pub fn triple_keygen_internal(
     frodokem1344::keygen_internal(frodo_seed, frodo_pk, frodo_sk);
 }
 
+/// Generate Four-Family Quad-Hybrid keypair (X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5)
+/// from 240 bytes (`mlkem_d[32] || mlkem_z[32] || x_sk[32] || frodo_rand[112] || hqc_seed[32]`).
+pub fn quad_keygen_internal(
+    seed240: &[u8; QUAD_SEED_BYTES],
+    pk_out: &mut [u8; QUAD_PK_BYTES],
+    sk_out: &mut [u8; QUAD_SK_BYTES],
+) {
+    let triple_seed: &[u8; TRIPLE_SEED_BYTES] = seed240[0..TRIPLE_SEED_BYTES].try_into().unwrap();
+    let hqc_seed: &[u8; hqc256::KEYGEN_RAND_BYTES] =
+        seed240[TRIPLE_SEED_BYTES..QUAD_SEED_BYTES].try_into().unwrap();
+
+    let triple_pk: &mut [u8; TRIPLE_PK_BYTES] =
+        (&mut pk_out[0..TRIPLE_PK_BYTES]).try_into().unwrap();
+    let triple_sk: &mut [u8; TRIPLE_SK_BYTES] =
+        (&mut sk_out[0..TRIPLE_SK_BYTES]).try_into().unwrap();
+    triple_keygen_internal(triple_seed, triple_pk, triple_sk);
+
+    let hqc_pk: &mut [u8; hqc256::PK_BYTES] =
+        (&mut pk_out[TRIPLE_PK_BYTES..QUAD_PK_BYTES]).try_into().unwrap();
+    let hqc_sk: &mut [u8; hqc256::SK_BYTES] =
+        (&mut sk_out[TRIPLE_SK_BYTES..QUAD_SK_BYTES]).try_into().unwrap();
+    hqc256::keygen_internal(hqc_seed, hqc_pk, hqc_sk);
+}
+
 /// Envelope format selector for KDF and randomness-expansion domain separation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EnvelopeFormat {
@@ -135,14 +177,20 @@ impl EnvelopeFormat {
             (EnvelopeFormat::ApqwV1, SUITE_HYBRID_X25519_MLKEM1024) => b"APQW-v1-HYBRID-KDF",
             (EnvelopeFormat::ApqwV1, SUITE_TRIPLE_HYBRID) => b"APQW-v1-TRIPLE-KDF",
             (EnvelopeFormat::ApqwV1, SUITE_PURE_FRODOKEM1344) => b"APQW-v1-FRODO-KDF",
+            (EnvelopeFormat::ApqwV1, SUITE_QUAD_HYBRID) => b"APQW-v1-QUAD-KDF",
+            (EnvelopeFormat::ApqwV1, SUITE_PURE_HQC256) => b"APQW-v1-HQC-KDF",
             (EnvelopeFormat::ApqsV1, SUITE_PURE_MLKEM1024) => b"APQS-v1-PURE-KDF",
             (EnvelopeFormat::ApqsV1, SUITE_HYBRID_X25519_MLKEM1024) => b"APQS-v1-HYBRID-KDF",
             (EnvelopeFormat::ApqsV1, SUITE_TRIPLE_HYBRID) => b"APQS-v1-TRIPLE-KDF",
             (EnvelopeFormat::ApqsV1, SUITE_PURE_FRODOKEM1344) => b"APQS-v1-FRODO-KDF",
+            (EnvelopeFormat::ApqsV1, SUITE_QUAD_HYBRID) => b"APQS-v1-QUAD-KDF",
+            (EnvelopeFormat::ApqsV1, SUITE_PURE_HQC256) => b"APQS-v1-HQC-KDF",
             (EnvelopeFormat::ApqwV2, SUITE_PURE_MLKEM1024) => b"APQW-v2-PURE-KDF",
             (EnvelopeFormat::ApqwV2, SUITE_HYBRID_X25519_MLKEM1024) => b"APQW-v2-HYBRID-KDF",
             (EnvelopeFormat::ApqwV2, SUITE_TRIPLE_HYBRID) => b"APQW-v2-TRIPLE-KDF",
             (EnvelopeFormat::ApqwV2, SUITE_PURE_FRODOKEM1344) => b"APQW-v2-FRODO-KDF",
+            (EnvelopeFormat::ApqwV2, SUITE_QUAD_HYBRID) => b"APQW-v2-QUAD-KDF",
+            (EnvelopeFormat::ApqwV2, SUITE_PURE_HQC256) => b"APQW-v2-HQC-KDF",
             _ => b"",
         }
     }
@@ -157,10 +205,9 @@ impl EnvelopeFormat {
     }
 }
 
-/// Expand 64-byte fresh seal entropy into 160 bytes for Suites 3 & 4 via KMAC256,
-/// domain-separated per envelope format and suite.
+/// Expand 64-byte fresh seal entropy via KMAC256, domain-separated per envelope format and suite.
 #[inline]
-fn expand_seal_rand(rand64: &[u8; 64], format: EnvelopeFormat, suite: u8, out: &mut [u8; 160]) {
+fn expand_seal_rand(rand64: &[u8; 64], format: EnvelopeFormat, suite: u8, out: &mut [u8]) {
     let mut kmac = Kmac256::new(rand64, format.seal_expand_domain());
     kmac.update(&[suite]);
     kmac.finalize(out);
@@ -298,6 +345,80 @@ fn suite_encaps_and_kdf(
             kmac.finalize(kdf_out);
             0
         }
+        SUITE_QUAD_HYBRID => {
+            let pk_x: &[u8; 32] = pk[0..32].try_into().unwrap();
+            let ek: &[u8; mlkem1024::EK_BYTES] = pk[32..HYBRID_PK_BYTES].try_into().unwrap();
+            let pk_frodo: &[u8; frodokem1344::PK_BYTES] =
+                pk[HYBRID_PK_BYTES..TRIPLE_PK_BYTES].try_into().unwrap();
+            let pk_hqc: &[u8; hqc256::PK_BYTES] =
+                pk[TRIPLE_PK_BYTES..QUAD_PK_BYTES].try_into().unwrap();
+
+            let mut exp = SecretBuf::<208>::zeroed();
+            expand_seal_rand(rand64, format, suite, exp.as_mut_slice());
+            let m_rand: &[u8; 32] = exp.as_slice()[0..32].try_into().unwrap();
+            let ephem_sk: &[u8; 32] = exp.as_slice()[32..64].try_into().unwrap();
+            let frodo_rand: &[u8; frodokem1344::ENCAPS_RAND_BYTES] =
+                exp.as_slice()[64..160].try_into().unwrap();
+            let hqc_rand: &[u8; hqc256::ENCAPS_RAND_BYTES] =
+                exp.as_slice()[160..208].try_into().unwrap();
+
+            let ct_x = x25519::x25519_public_key(ephem_sk);
+            let ss_x = SecretBuf::from_array(x25519::x25519_scalarmult(ephem_sk, pk_x));
+            if x25519::x25519_is_zero(ss_x.as_array()) == 1 {
+                return -5;
+            }
+
+            let mut ss_mlkem = SecretBuf::<32>::zeroed();
+            {
+                let ct_mlkem: &mut [u8; mlkem1024::CT_BYTES] =
+                    (&mut kem_ct_out[32..HYBRID_CT_BYTES]).try_into().unwrap();
+                if !mlkem1024::encaps_internal(ek, m_rand, ct_mlkem, ss_mlkem.as_mut_array()) {
+                    return -4;
+                }
+            }
+            let mut ss_frodo = SecretBuf::<32>::zeroed();
+            {
+                let ct_frodo: &mut [u8; frodokem1344::CT_BYTES] =
+                    (&mut kem_ct_out[HYBRID_CT_BYTES..TRIPLE_CT_BYTES]).try_into().unwrap();
+                frodokem1344::encaps_internal(pk_frodo, frodo_rand, ct_frodo, ss_frodo.as_mut_array());
+            }
+            let mut ss_hqc = SecretBuf::<32>::zeroed();
+            {
+                let ct_hqc: &mut [u8; hqc256::CT_BYTES] =
+                    (&mut kem_ct_out[TRIPLE_CT_BYTES..QUAD_CT_BYTES]).try_into().unwrap();
+                hqc256::encaps_internal(pk_hqc, hqc_rand, ct_hqc, ss_hqc.as_mut_array());
+            }
+            exp.zeroize();
+            copy_bytes(&mut kem_ct_out[0..32], &ct_x);
+
+            let mut combined = SecretBuf::<128>::zeroed();
+            copy_bytes(&mut combined.as_mut_slice()[0..32], ss_mlkem.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[32..64], ss_frodo.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[64..96], ss_hqc.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[96..128], ss_x.as_slice());
+            let mut kmac = Kmac256::new(combined.as_slice(), dom);
+            kmac.update(header);
+            kmac.update(kem_ct_out); // ct_x || ct_mlkem || ct_frodo || ct_hqc
+            kmac.update(pk); // pk_x || ek_mlkem || pk_frodo || pk_hqc
+            kmac.finalize(kdf_out);
+            0
+        }
+        SUITE_PURE_HQC256 => {
+            let pk_hqc: &[u8; hqc256::PK_BYTES] = pk.try_into().unwrap();
+            let ct_hqc: &mut [u8; hqc256::CT_BYTES] = kem_ct_out.try_into().unwrap();
+            let mut exp = SecretBuf::<{ hqc256::ENCAPS_RAND_BYTES }>::zeroed();
+            expand_seal_rand(rand64, format, suite, exp.as_mut_slice());
+            let mut ss_hqc = SecretBuf::<32>::zeroed();
+            hqc256::encaps_internal(pk_hqc, exp.as_array(), ct_hqc, ss_hqc.as_mut_array());
+            exp.zeroize();
+
+            let mut kmac = Kmac256::new(ss_hqc.as_slice(), dom);
+            kmac.update(header);
+            kmac.update(ct_hqc);
+            kmac.update(pk_hqc);
+            kmac.finalize(kdf_out);
+            0
+        }
         _ => -2,
     }
 }
@@ -407,6 +528,71 @@ fn suite_decaps_and_kdf(
             kmac.update(ct_frodo);
             kmac.update(pk_frodo);
             kmac.finalize(kdf_out);
+            0
+        }
+        SUITE_QUAD_HYBRID => {
+            let x_sk: &[u8; 32] = sk[0..32].try_into().unwrap();
+            let pk_x = &sk[32..64];
+            let dk: &[u8; mlkem1024::DK_BYTES] = sk[64..HYBRID_SK_BYTES].try_into().unwrap();
+            let sk_frodo: &[u8; frodokem1344::SK_BYTES] =
+                sk[HYBRID_SK_BYTES..TRIPLE_SK_BYTES].try_into().unwrap();
+            let sk_hqc: &[u8; hqc256::SK_BYTES] =
+                sk[TRIPLE_SK_BYTES..QUAD_SK_BYTES].try_into().unwrap();
+
+            let ct_x: &[u8; 32] = kem_ct[0..32].try_into().unwrap();
+            let ct_mlkem: &[u8; mlkem1024::CT_BYTES] = kem_ct[32..HYBRID_CT_BYTES].try_into().unwrap();
+            let ct_frodo: &[u8; frodokem1344::CT_BYTES] =
+                kem_ct[HYBRID_CT_BYTES..TRIPLE_CT_BYTES].try_into().unwrap();
+            let ct_hqc: &[u8; hqc256::CT_BYTES] =
+                kem_ct[TRIPLE_CT_BYTES..QUAD_CT_BYTES].try_into().unwrap();
+
+            let ek = &dk[384 * mlkem1024::K..768 * mlkem1024::K + 32];
+            let pk_frodo = &sk_frodo[frodokem1344::SS_BYTES..frodokem1344::SS_BYTES + frodokem1344::PK_BYTES];
+
+            let ss_x = SecretBuf::from_array(x25519::x25519_scalarmult(x_sk, ct_x));
+            let x_zero = x25519::x25519_is_zero(ss_x.as_array());
+            let mut ss_mlkem = SecretBuf::<32>::zeroed();
+            let ok = mlkem1024::decapsulate(ct_mlkem, dk, ss_mlkem.as_mut_array());
+            let mut ss_frodo = SecretBuf::<32>::zeroed();
+            frodokem1344::decapsulate(ct_frodo, sk_frodo, ss_frodo.as_mut_array());
+            let mut ss_hqc = SecretBuf::<32>::zeroed();
+            let mut pk_hqc = [0u8; hqc256::PK_BYTES];
+            hqc256::decapsulate_with_pk(ct_hqc, sk_hqc, ss_hqc.as_mut_array(), Some(&mut pk_hqc));
+
+            if !ok || x_zero == 1 {
+                ct_zeroize(&mut pk_hqc);
+                return ERR_AUTH_FAILED;
+            }
+
+            let mut combined = SecretBuf::<128>::zeroed();
+            copy_bytes(&mut combined.as_mut_slice()[0..32], ss_mlkem.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[32..64], ss_frodo.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[64..96], ss_hqc.as_slice());
+            copy_bytes(&mut combined.as_mut_slice()[96..128], ss_x.as_slice());
+            let mut kmac = Kmac256::new(combined.as_slice(), dom);
+            kmac.update(header);
+            kmac.update(kem_ct);
+            kmac.update(pk_x);
+            kmac.update(ek);
+            kmac.update(pk_frodo);
+            kmac.update(&pk_hqc);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut pk_hqc);
+            0
+        }
+        SUITE_PURE_HQC256 => {
+            let sk_hqc: &[u8; hqc256::SK_BYTES] = sk.try_into().unwrap();
+            let ct_hqc: &[u8; hqc256::CT_BYTES] = kem_ct.try_into().unwrap();
+            let mut ss_hqc = SecretBuf::<32>::zeroed();
+            let mut pk_hqc = [0u8; hqc256::PK_BYTES];
+            hqc256::decapsulate_with_pk(ct_hqc, sk_hqc, ss_hqc.as_mut_array(), Some(&mut pk_hqc));
+
+            let mut kmac = Kmac256::new(ss_hqc.as_slice(), dom);
+            kmac.update(header);
+            kmac.update(ct_hqc);
+            kmac.update(&pk_hqc);
+            kmac.finalize(kdf_out);
+            ct_zeroize(&mut pk_hqc);
             0
         }
         _ => -3,

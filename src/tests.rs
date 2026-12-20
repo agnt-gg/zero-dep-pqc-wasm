@@ -6,9 +6,9 @@ use super::*;
 static SLOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
-fn test_rigidity_all_seven_pillars() {
+fn test_rigidity_all_eight_pillars() {
     let mask = rigidity::verify_parameter_rigidity();
-    assert_eq!(mask, 0x7f, "All 7 parameter rigidity pillars must pass");
+    assert_eq!(mask, 0xff, "All 8 parameter rigidity pillars must pass");
 }
 
 #[test]
@@ -795,5 +795,145 @@ fn test_ffi_slots_suite_3_and_4_miri_fast() {
         ERR_INVALID_SLOT
     );
     assert_eq!(out, [0u8; 32]);
+    wasm_slot_wipe_all();
+}
+
+#[test]
+fn test_vault_suites_5_and_6_quad_and_pure_hqc() {
+    let seed5 = [0x51u8; envelope::QUAD_SEED_BYTES];
+    let mut pk5 = vec![0u8; envelope::QUAD_PK_BYTES];
+    let mut sk5 = vec![0u8; envelope::QUAD_SK_BYTES];
+    envelope::quad_keygen_internal(
+        &seed5,
+        pk5.as_mut_slice().try_into().unwrap(),
+        sk5.as_mut_slice().try_into().unwrap(),
+    );
+
+    let pt = b"Suite 5 Quad-Hybrid: X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5";
+    let aad = b"quad-hybrid-aad-v2";
+    let r64 = [0x37u8; 64];
+
+    // APQW v1 roundtrip
+    let mut env1 = vec![0u8; envelope::HEADER_BYTES + envelope::QUAD_CT_BYTES + pt.len() + 48];
+    let n1 = envelope::vault_seal(envelope::SUITE_QUAD_HYBRID, &pk5, pt, aad, &r64, &mut env1);
+    assert_eq!(n1 as usize, env1.len());
+    let mut out = vec![0u8; pt.len()];
+    let o1 = envelope::vault_open(envelope::SUITE_QUAD_HYBRID, &sk5, &env1, aad, &mut out);
+    assert_eq!(o1 as usize, pt.len());
+    assert_eq!(&out[..], pt);
+
+    // APQW v2 CMT-4 roundtrip + tamper in every one of the 4 KEM components!
+    let mut env2 = vec![0u8; env1.len()];
+    let n2 = envelope::vault_seal_v2(envelope::SUITE_QUAD_HYBRID, &pk5, pt, aad, &r64, &mut env2);
+    assert_eq!(n2 as usize, env2.len());
+    out.fill(0);
+    let o2 = envelope::vault_open_v2(envelope::SUITE_QUAD_HYBRID, &sk5, &env2, aad, &mut out);
+    assert_eq!(o2 as usize, pt.len());
+    assert_eq!(&out[..], pt);
+
+    // Flip 1 bit in each of X25519, ML-KEM-1024, FrodoKEM-1344, and HQC-5 ciphertext slices
+    let offsets = [
+        envelope::HEADER_BYTES + 4,                              // X25519
+        envelope::HEADER_BYTES + 32 + 10,                        // ML-KEM-1024
+        envelope::HEADER_BYTES + envelope::HYBRID_CT_BYTES + 10, // FrodoKEM-1344
+        envelope::HEADER_BYTES + envelope::TRIPLE_CT_BYTES + 10, // HQC-5
+    ];
+    for off in offsets {
+        let mut bad = env2.clone();
+        bad[off] ^= 1;
+        out.fill(0xAA);
+        assert_eq!(
+            envelope::vault_open_v2(envelope::SUITE_QUAD_HYBRID, &sk5, &bad, aad, &mut out),
+            envelope::ERR_AUTH_FAILED
+        );
+        assert!(out.iter().all(|&b| b == 0));
+    }
+
+    // Suite 6 (Pure Code-Based HQC-5) APQW v2 + APQS v1 streaming roundtrip
+    let seed6 = [0x61u8; hqc256::KEYGEN_RAND_BYTES];
+    let mut pk6 = [0u8; hqc256::PK_BYTES];
+    let mut sk6 = [0u8; hqc256::SK_BYTES];
+    hqc256::keygen_internal(&seed6, &mut pk6, &mut sk6);
+
+    let mut env6 = vec![0u8; envelope::HEADER_BYTES + hqc256::CT_BYTES + pt.len() + 48];
+    let n6 = envelope::vault_seal_v2(envelope::SUITE_PURE_HQC256, &pk6, pt, aad, &r64, &mut env6);
+    assert_eq!(n6 as usize, env6.len());
+    out.fill(0);
+    let o6 = envelope::vault_open_v2(envelope::SUITE_PURE_HQC256, &sk6, &env6, aad, &mut out);
+    assert_eq!(o6 as usize, pt.len());
+    assert_eq!(&out[..], pt);
+
+    // Suite confusion (Suite 6 envelope fed to Suite 5 opener) must fail closed
+    out.fill(0xCC);
+    assert!(envelope::vault_open_v2(envelope::SUITE_QUAD_HYBRID, &sk5, &env6, aad, &mut out) < 0);
+    assert!(out.iter().all(|&b| b == 0));
+
+    // APQS v1 streaming for Suite 6
+    let mut sender = envelope::StreamCipher::new_inactive();
+    let mut receiver = envelope::StreamCipher::new_inactive();
+    let mut hdr = vec![0u8; envelope::STREAM_HQC_HEADER_BYTES];
+    assert_eq!(
+        sender.init_seal(envelope::SUITE_PURE_HQC256, &pk6, aad, &r64, &mut hdr),
+        envelope::STREAM_HQC_HEADER_BYTES as i32
+    );
+    assert_eq!(
+        receiver.init_open(envelope::SUITE_PURE_HQC256, &sk6, &hdr, aad),
+        0
+    );
+    let mut chunk_ct = vec![0u8; pt.len() + 16];
+    let cn = sender.seal_chunk(pt, true, &mut chunk_ct);
+    assert_eq!(cn as usize, pt.len() + 16);
+    out.fill(0);
+    let dn = receiver.open_chunk(&chunk_ct, true, &mut out);
+    assert_eq!(dn as usize, pt.len());
+    assert_eq!(&out[..], pt);
+}
+
+#[cfg(feature = "ffi")]
+#[test]
+fn test_ffi_slots_suite_5_and_6_miri_fast() {
+    let _guard = SLOT_TEST_LOCK.lock().unwrap();
+    let seed5 = [0x55u8; envelope::QUAD_SEED_BYTES];
+    let mut small_pk = [0u8; 64];
+
+    assert_eq!(
+        wasm_slot_keygen_vault_v2(7, envelope::SUITE_QUAD_HYBRID, seed5.as_ptr(), 16, small_pk.as_mut_ptr(), small_pk.len()),
+        -1
+    );
+    assert_eq!(
+        wasm_slot_keygen_vault_v2(7, envelope::SUITE_QUAD_HYBRID, seed5.as_ptr(), seed5.len(), small_pk.as_mut_ptr(), small_pk.len()),
+        -2
+    );
+    assert_eq!(
+        wasm_slot_keygen_vault_v2(7, envelope::SUITE_PURE_HQC256, seed5.as_ptr(), hqc256::KEYGEN_RAND_BYTES, small_pk.as_mut_ptr(), small_pk.len()),
+        -2
+    );
+
+    ffi::test_populate_vault_slot_raw(5, envelope::SUITE_QUAD_HYBRID);
+    ffi::test_populate_vault_slot_raw(6, envelope::SUITE_PURE_HQC256);
+
+    let mut bad_env = [0u8; 64];
+    bad_env[0..4].copy_from_slice(&envelope::ENVELOPE_MAGIC);
+    bad_env[4] = envelope::ENVELOPE_VERSION;
+    bad_env[5] = envelope::SUITE_QUAD_HYBRID;
+    let mut out = [0xCCu8; 32];
+
+    assert_eq!(
+        wasm_slot_vault_open_v2(5, envelope::SUITE_PURE_HQC256, bad_env.as_ptr(), bad_env.len(), core::ptr::null(), 0, out.as_mut_ptr(), out.len()),
+        ERR_INVALID_SLOT
+    );
+    assert_eq!(out, [0u8; 32]);
+
+    out.fill(0xDD);
+    assert!(wasm_slot_vault_open_v2(5, envelope::SUITE_QUAD_HYBRID, bad_env.as_ptr(), bad_env.len(), b"aad".as_ptr(), 3, out.as_mut_ptr(), out.len()) < 0);
+    assert_eq!(out, [0u8; 32]);
+
+    bad_env[5] = envelope::SUITE_PURE_HQC256;
+    out.fill(0xEE);
+    assert!(wasm_slot_vault_open_v2(6, envelope::SUITE_PURE_HQC256, bad_env.as_ptr(), bad_env.len(), b"aad".as_ptr(), 3, out.as_mut_ptr(), out.len()) < 0);
+    assert_eq!(out, [0u8; 32]);
+
+    assert_eq!(wasm_slot_destroy(5), 0);
+    assert_eq!(wasm_slot_destroy(6), 0);
     wasm_slot_wipe_all();
 }

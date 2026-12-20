@@ -47,7 +47,11 @@ extern int32_t wasm_mldsa87_verify_internal(const uint8_t *pk, const uint8_t *ms
 extern int32_t wasm_frodokem1344_keygen_internal(const uint8_t *rand112, uint8_t *pk, uint8_t *sk);
 extern int32_t wasm_frodokem1344_encaps_internal(const uint8_t *pk, const uint8_t *rand96, uint8_t *ct, uint8_t *ss);
 extern int32_t wasm_frodokem1344_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss);
+extern int32_t wasm_hqc256_keygen_internal(const uint8_t *seed32, uint8_t *pk, uint8_t *sk);
+extern int32_t wasm_hqc256_encaps_internal(const uint8_t *pk, const uint8_t *rand48, uint8_t *ct, uint8_t *ss);
+extern int32_t wasm_hqc256_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss);
 extern int32_t wasm_triple_keygen_internal(const uint8_t *seed208, uint8_t *pk, uint8_t *sk);
+extern int32_t wasm_quad_keygen_internal(const uint8_t *seed240, uint8_t *pk, uint8_t *sk);
 extern int32_t wasm_hybrid_keygen_internal(const uint8_t *seed96, uint8_t *pk, uint8_t *sk);
 extern int32_t wasm_vault_seal(uint8_t suite, const uint8_t *pk, size_t pk_len,
                                const uint8_t *pt, size_t pt_len,
@@ -282,7 +286,46 @@ static int run_ctgrind(void) {
     UNTAINT(t_sk, sizeof(t_sk));
     printf("  [OK] Triple-hybrid APQW v2 CMT-4 Vault open (open_len=%d)\n", t_open2_len);
 
-    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32 && open2_len == 32 && frodo_ok && t_open_len == 32 && t_open2_len == 32) ? 0 : 1;
+    /* 8. HQC-5 (code-based KEM): taint secret seed_kem, secret message m, and decapsulation key sk
+     *    across keygen, encaps, and decaps (valid + FO-reject). */
+    static uint8_t q_kg[32], q_enc[48], q_pk[7237], q_sk[32], q_ct[14421], q_ss1[32], q_ss2[32];
+    fill_rand(q_kg, 32); fill_rand(q_enc, 48);
+    TAINT(q_kg, 32);
+    wasm_hqc256_keygen_internal(q_kg, q_pk, q_sk);
+    UNTAINT(q_kg, 32); UNTAINT(q_pk, sizeof(q_pk)); UNTAINT(q_sk, sizeof(q_sk));
+    TAINT(q_enc, 32); /* message m is secret; salt is sent in ciphertext */
+    wasm_hqc256_encaps_internal(q_pk, q_enc, q_ct, q_ss1);
+    UNTAINT(q_enc, 48); UNTAINT(q_ct, sizeof(q_ct)); UNTAINT(q_ss1, 32);
+    TAINT(q_sk, 32);
+    wasm_hqc256_decaps(q_ct, q_sk, q_ss2);
+    UNTAINT(q_ss2, 32);
+    int hqc_ok = memcmp(q_ss1, q_ss2, 32) == 0;
+    q_ct[1337] ^= 0x55;
+    wasm_hqc256_decaps(q_ct, q_sk, q_ss2);
+    UNTAINT(q_ss2, 32);
+    hqc_ok = hqc_ok && memcmp(q_ss1, q_ss2, 32) != 0;
+    UNTAINT(q_sk, sizeof(q_sk));
+    printf("  [OK] HQC-5 keygen + encaps + decaps (valid + FO-reject), consistent=%d\n", hqc_ok);
+
+    /* 9. Quad-hybrid vault open (suite 5): taint X25519, ML-KEM-1024, FrodoKEM-1344, and HQC-5 secrets. */
+    static uint8_t qh_seed[240], qh_pk[30357], qh_sk[46352], qh_env[37717 + 256];
+    uint8_t qh_out[128];
+    fill_rand(qh_seed, 240);
+    wasm_quad_keygen_internal(qh_seed, qh_pk, qh_sk);
+    int32_t qh_env2_len = wasm_vault_seal_v2(5, qh_pk, sizeof(qh_pk), msg, 32, aad, 16, r64, qh_env, sizeof(qh_env));
+    TAINT(qh_sk, 32);
+    TAINT(qh_sk + 64, 1536);
+    TAINT(qh_sk + 64 + 3136, 32);
+    TAINT(qh_sk + 3232, 32);
+    TAINT(qh_sk + 3232 + 32 + 21520, 21504);
+    TAINT(qh_sk + 46320, 32);
+    int32_t qh_open2_len = wasm_vault_open_v2(5, qh_sk, sizeof(qh_sk), qh_env, (size_t)qh_env2_len, aad, 16, qh_out, sizeof(qh_out));
+    UNTAINT(&qh_open2_len, sizeof(qh_open2_len));
+    UNTAINT(qh_out, sizeof(qh_out));
+    UNTAINT(qh_sk, sizeof(qh_sk));
+    printf("  [OK] Quad-hybrid APQW v2 CMT-4 Vault open (open_len=%d)\n", qh_open2_len);
+
+    return (dec_rc == 0 && s_rc == 0 && v_rc == 1 && open_len == 32 && open2_len == 32 && frodo_ok && t_open_len == 32 && t_open2_len == 32 && hqc_ok && qh_open2_len == 32) ? 0 : 1;
 }
 
 static void fill_balanced_orders(uint8_t *ord, size_t n) {

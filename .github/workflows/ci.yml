@@ -48,7 +48,9 @@ jobs:
             --skip test_vault_suites_3_and_4_triple_and_unstructured_frodo \
             --skip test_triple_hybrid_rejects_tamper_in_every_component_and_suite_confusion \
             --skip test_ffi_slots_hold_suite_3_and_4_keys \
-            --skip test_hybrid_sig_roundtrip_and_stripping_resistance
+            --skip test_hybrid_sig_roundtrip_and_stripping_resistance \
+            --skip test_hqc256_official_nist_kat_count0_and_fo_reject \
+            --skip test_vault_suites_5_and_6_quad_and_pure_hqc
       - name: Install & run Kani CBMC symbolic proofs
         run: |
           cargo install --locked kani-verifier
@@ -92,7 +94,7 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Compile and axiom-audit all 55 Lean 4 theorems
+      - name: Compile and axiom-audit all 63 Lean 4 theorems
         working-directory: proofs
         run: |
           lean -o PqcCore/Rigidity.olean PqcCore/Rigidity.lean
@@ -100,7 +102,8 @@ jobs:
           lean -o PqcCore/Encryption.olean PqcCore/Encryption.lean
           lean -o PqcCore/Hardening.olean PqcCore/Hardening.lean
           lean -o PqcCore/Frodo.olean PqcCore/Frodo.lean
+          lean -o PqcCore/Hqc.olean PqcCore/Hqc.lean
           OUT=$(LEAN_PATH=. lean VerifyAll.lean)
           echo "$OUT"
           if echo "$OUT" | grep -qE "sorryAx|ofReduceBool"; then exit 1; fi
-          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 55
+          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 63

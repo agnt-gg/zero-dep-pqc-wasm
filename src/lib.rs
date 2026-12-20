@@ -9,6 +9,7 @@ pub mod aes_gcm;
 pub mod ct;
 pub mod envelope;
 pub mod frodokem1344;
+pub mod hqc256;
 pub mod hybrid_sig;
 pub mod keccak;
 pub mod mldsa87;

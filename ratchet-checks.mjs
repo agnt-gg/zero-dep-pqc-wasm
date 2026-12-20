@@ -311,13 +311,13 @@ class Arena {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Parameter Rigidity Self-Audit (expects 0x7F = all 7 pillars verified)
+// 4. Parameter Rigidity Self-Audit (expects 0xFF = all 8 pillars verified)
 // ---------------------------------------------------------------------------
 if (exp?.wasm_verify_parameter_rigidity) {
   const mask = exp.wasm_verify_parameter_rigidity() >>> 0;
   report.rigidity = {
-    ok: mask === 0x7f,
-    detail: `rigidity mask=0x${mask.toString(16)} (target 0x7f)`,
+    ok: mask === 0xff,
+    detail: `rigidity mask=0x${mask.toString(16)} (target 0xff)`,
   };
 } else {
   report.rigidity = { ok: false, detail: 'wasm_verify_parameter_rigidity not exported' };
@@ -582,6 +582,62 @@ if (exp?.wasm_frodokem1344_keygen_internal && exp?.wasm_frodokem1344_encaps_inte
 }
 
 // ---------------------------------------------------------------------------
+// 8b. NIST Round 4 HQC-5 (v5.1.0 Code-Based KEM) — 100 official reference KATs
+// ---------------------------------------------------------------------------
+if (exp?.wasm_hqc256_keygen_internal && exp?.wasm_hqc256_encaps_internal && exp?.wasm_hqc256_decaps) {
+  try {
+    const kats = JSON.parse(fs.readFileSync(path.join(katsDir, 'nist-hqc5-kats.json'), 'utf8'));
+    const { pkBytes, skBytes, ctBytes, ssBytes } = kats.params;
+    const sha256Hex = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+    let passed = 0;
+    let rejected = 0;
+    for (const tc of kats.vectors) {
+      const a = new Arena();
+      const kgp = a.write(hexToBytes(tc.keygenRand));
+      const pkp = a.alloc(pkBytes), skp = a.alloc(skBytes);
+      if (exp.wasm_hqc256_keygen_internal(kgp, pkp, skp) !== 0) throw new Error(`hqc kg count=${tc.count} fail`);
+      if (sha256Hex(a.read(pkp, pkBytes)) !== tc.pkSha256) throw new Error(`hqc count=${tc.count} pk sha256 mismatch`);
+      if (sha256Hex(a.read(skp, skBytes)) !== tc.skSha256) throw new Error(`hqc count=${tc.count} sk sha256 mismatch`);
+
+      const enp = a.write(hexToBytes(tc.encapsRand));
+      const ctp = a.alloc(ctBytes), ssp = a.alloc(ssBytes), ssp2 = a.alloc(ssBytes);
+      if (exp.wasm_hqc256_encaps_internal(pkp, enp, ctp, ssp) !== 0) throw new Error(`hqc enc count=${tc.count} fail`);
+      if (sha256Hex(a.read(ctp, ctBytes)) !== tc.ctSha256) throw new Error(`hqc count=${tc.count} ct sha256 mismatch`);
+      if (bytesToHex(a.read(ssp, ssBytes)) !== tc.ss) throw new Error(`hqc count=${tc.count} enc ss mismatch`);
+
+      if (exp.wasm_hqc256_decaps(ctp, skp, ssp2) !== 0) throw new Error(`hqc dec count=${tc.count} fail`);
+      if (bytesToHex(a.read(ssp2, ssBytes)) !== tc.ss) throw new Error(`hqc count=${tc.count} dec ss mismatch`);
+      passed++;
+
+      // Implicit rejection checks on first 10 vectors (u, u padding bits, v, salt)
+      if (tc.count < 10) {
+        const view = new Uint8Array(mem.buffer, ctp, ctBytes);
+        for (const idx of [0, 7204, 7205, ctBytes - 1]) {
+          view[idx] ^= (idx === 7204 ? 0x80 : 1);
+          const r1 = a.alloc(32), r2 = a.alloc(32);
+          exp.wasm_hqc256_decaps(ctp, skp, r1);
+          exp.wasm_hqc256_decaps(ctp, skp, r2);
+          const s1 = bytesToHex(a.read(r1, 32));
+          if (s1 === tc.ss) throw new Error(`hqc count ${tc.count} tampered ct byte ${idx} accepted`);
+          if (s1 !== bytesToHex(a.read(r2, 32))) throw new Error(`hqc count ${tc.count} rejection not deterministic`);
+          view[idx] ^= (idx === 7204 ? 0x80 : 1);
+          rejected++;
+        }
+      }
+      exp.wasm_wipe_arena();
+    }
+    report.hqc = {
+      ok: passed === 100,
+      detail: `${passed}/100 NIST HQC-5 v5.1.0 reference KATs passed (pk, sk, ct, ss) + ${rejected} implicit-rejection checks`,
+    };
+  } catch (e) {
+    report.hqc = { ok: false, detail: e.message };
+  }
+} else {
+  report.hqc = { ok: false, detail: 'wasm_hqc256_* not exported' };
+}
+
+// ---------------------------------------------------------------------------
 // 9. FIPS 204 ML-DSA-87 — 47 official NIST ACVP KATs
 // ---------------------------------------------------------------------------
 if (exp?.wasm_mldsa87_keygen_internal && exp?.wasm_mldsa87_sign_internal && exp?.wasm_mldsa87_verify_internal) {
@@ -726,17 +782,20 @@ if (exp?.wasm_slhdsa256s_keygen_internal && exp?.wasm_slhdsa256s_sign_internal &
 // 11. Vault Envelope (all four suites + Key-Commitment + Tamper Lab)
 // ---------------------------------------------------------------------------
 // suite 1 = ML-KEM-1024, suite 2 = X25519 + ML-KEM-1024,
-// suite 3 = X25519 + ML-KEM-1024 + FrodoKEM-1344, suite 4 = FrodoKEM-1344 only
+// suite 3 = X25519 + ML-KEM-1024 + FrodoKEM-1344, suite 4 = FrodoKEM-1344 only,
+// suite 5 = X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5, suite 6 = HQC-5 only
 const SUITE_SIZES = {
   1: { pk: 1568, sk: 3168, ct: 1568, seed: 96 },
   2: { pk: 1600, sk: 3232, ct: 1600, seed: 96 },
   3: { pk: 23120, sk: 46320, ct: 23296, seed: 208 },
   4: { pk: 21520, sk: 43088, ct: 21696, seed: 112 },
+  5: { pk: 30357, sk: 46352, ct: 37717, seed: 240 },
+  6: { pk: 7237, sk: 32, ct: 14421, seed: 32 },
 };
-if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_internal) {
+if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_internal && exp?.wasm_quad_keygen_internal) {
   try {
     let tamperChecks = 0;
-    for (const suite of [1, 2, 3, 4]) {
+    for (const suite of [1, 2, 3, 4, 5, 6]) {
       const a = new Arena();
       const { pk: pkLen, sk: skLen, ct: kemLen, seed: seedLen } = SUITE_SIZES[suite];
       const seed = crypto.randomBytes(seedLen);
@@ -748,8 +807,12 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_inte
         exp.wasm_hybrid_keygen_internal(sp, pkp, skp);
       } else if (suite === 3) {
         exp.wasm_triple_keygen_internal(sp, pkp, skp);
-      } else {
+      } else if (suite === 4) {
         exp.wasm_frodokem1344_keygen_internal(sp, pkp, skp);
+      } else if (suite === 5) {
+        exp.wasm_quad_keygen_internal(sp, pkp, skp);
+      } else {
+        exp.wasm_hqc256_keygen_internal(sp, pkp, skp);
       }
       const msg = new TextEncoder().encode('Zero-dependency freestanding WASM PQC state-level envelope test');
       const aad = new TextEncoder().encode('context:cnsa-2.0');
@@ -769,6 +832,7 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_inte
       const kemEnd = 8 + kemLen;
       const offsets = [0, 5, 10, 800, kemEnd - 100, envLen - 40, envLen - 20, envLen - 1];
       if (suite === 3) offsets.push(8 + 3, 8 + 32 + 500, 8 + 1600 + 9000);
+      if (suite === 5) offsets.push(8 + 3, 8 + 32 + 500, 8 + 1600 + 9000, 8 + 23296 + 500);
       const badp = a.alloc(envLen);
       const outp = a.alloc(msg.length);
       for (const idx of offsets) {
@@ -781,7 +845,7 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_inte
         tamperChecks++;
       }
       // An envelope cannot be opened under a different suite identifier
-      for (const other of [1, 2, 3, 4]) {
+      for (const other of [1, 2, 3, 4, 5, 6]) {
         if (other === suite) continue;
         const osz = SUITE_SIZES[other];
         if (osz.sk > skLen) continue;
@@ -827,7 +891,7 @@ if (exp?.wasm_vault_seal && exp?.wasm_vault_open && exp?.wasm_triple_keygen_inte
       }
       exp.wasm_wipe_arena();
     }
-    report.vault = { ok: true, detail: `4 suites APQW v1 (CMT-1) + APQW v2 (CMT-4) seal/open + ${tamperChecks} tamper, version-pinning & suite-confusion checks verified` };
+    report.vault = { ok: true, detail: `6 suites APQW v1 (CMT-1) + APQW v2 (CMT-4) seal/open + ${tamperChecks} tamper, version-pinning & suite-confusion checks verified` };
   } catch (e) {
     report.vault = { ok: false, detail: e.message };
   }
@@ -1075,8 +1139,13 @@ try {
       const ptHyb = pqc.vaultOpen(envHyb, kpHyb.secretKey, { suite: api.PARAMS.suite.HYBRID_X25519_MLKEM1024, aad: 'ctx2', asString: true });
       if (ptHyb !== 'hybrid-pq-wasm-msg') throw new Error('wrapper hybrid vault mismatch');
 
-      // Triple-hybrid and FrodoKEM-only vaults, single-shot and streaming
-      for (const [suite, label] of [[api.PARAMS.suite.TRIPLE_HYBRID, 'triple'], [api.PARAMS.suite.PURE_FRODOKEM1344, 'frodo']]) {
+      // Triple-hybrid, FrodoKEM-only, Quad-hybrid, and HQC-5-only vaults, single-shot and streaming
+      for (const [suite, label] of [
+        [api.PARAMS.suite.TRIPLE_HYBRID, 'triple'],
+        [api.PARAMS.suite.PURE_FRODOKEM1344, 'frodo'],
+        [api.PARAMS.suite.QUAD_HYBRID, 'quad'],
+        [api.PARAMS.suite.PURE_HQC256, 'hqc'],
+      ]) {
         const kp = pqc.keygen(suite);
         const sizes = api.suiteParams(suite);
         if (kp.publicKey.length !== sizes.pkBytes || kp.secretKey.length !== sizes.skBytes) throw new Error(`wrapper ${label} key sizes wrong`);
@@ -1116,12 +1185,18 @@ try {
       const badHyb2 = hybSig.slice(); badHyb2[api.PARAMS.mldsa87.sigBytes + 10] ^= 1;
       if (pqc.hybridSigVerify(hybSigKp.publicKey, 'composite-doc', badHyb2, { ctx: 'v1.2' })) throw new Error('wrapper hybridSig SLH-DSA forgery accepted');
 
-      // Raw FrodoKEM-1344 through the wrapper
+      // Raw FrodoKEM-1344 & HQC-5 through the wrapper
       const fk = pqc.frodokem1344Keygen();
       const fe = pqc.frodokem1344Encaps(fk.publicKey);
       const fss = pqc.frodokem1344Decaps(fe.ciphertext, fk.secretKey);
       if (!eqBytes(fe.sharedSecret, fss)) throw new Error('wrapper frodokem ss mismatch');
       if (pqc.scanMemoryForSecret(fss) !== -1) throw new Error('wrapper leaked FrodoKEM secret in WASM linear memory');
+
+      const hk = pqc.hqc256Keygen();
+      const he = pqc.hqc256Encaps(hk.publicKey);
+      const hss = pqc.hqc256Decaps(he.ciphertext, hk.secretKey);
+      if (!eqBytes(he.sharedSecret, hss)) throw new Error('wrapper hqc256 ss mismatch');
+      if (pqc.scanMemoryForSecret(hss) !== -1) throw new Error('wrapper leaked HQC-5 secret in WASM linear memory');
 
       // ML-DSA-87 sign/verify + forgery reject
       const dsaKp = pqc.mldsa87Keygen();
@@ -1136,7 +1211,7 @@ try {
       if (!eqBytes(mss, mss2)) throw new Error('wrapper mlkem ss mismatch');
       if (pqc.scanMemoryForSecret(mss2) !== -1) throw new Error('wrapper leaked secret in WASM linear memory');
 
-      report.wrapperE2e = { ok: true, detail: `wrapper E2E passed (4 vault suites, streaming, slots, FrodoKEM, ML-DSA-87, zeroize) + demo.html (${(Buffer.byteLength(demoHtml) / 1024).toFixed(1)} KB, 0 external URLs)` };
+      report.wrapperE2e = { ok: true, detail: `wrapper E2E passed (6 vault suites, streaming, slots, FrodoKEM, HQC-5, ML-DSA-87, zeroize) + demo.html (${(Buffer.byteLength(demoHtml) / 1024).toFixed(1)} KB, 0 external URLs)` };
     } catch (e) {
       report.wrapperE2e = { ok: false, detail: e.message };
     }

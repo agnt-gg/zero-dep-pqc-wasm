@@ -19,6 +19,8 @@ extern "C" {
 #define PQC_SUITE_HYBRID_X25519_MLKEM   2u
 #define PQC_SUITE_TRIPLE_HYBRID         3u  /* X25519 + ML-KEM-1024 + FrodoKEM-1344 */
 #define PQC_SUITE_PURE_FRODOKEM1344     4u  /* unstructured LWE only */
+#define PQC_SUITE_QUAD_HYBRID           5u  /* X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5 */
+#define PQC_SUITE_PURE_HQC256           6u  /* code-based QCSD only */
 
 #define PQC_MLKEM1024_EK_BYTES          1568u
 #define PQC_MLKEM1024_DK_BYTES          3168u
@@ -41,6 +43,18 @@ extern "C" {
 #define PQC_TRIPLE_CT_BYTES             23296u
 #define PQC_TRIPLE_SEED_BYTES           208u
 
+#define PQC_HQC256_PK_BYTES             7237u
+#define PQC_HQC256_SK_BYTES             32u
+#define PQC_HQC256_CT_BYTES             14421u
+#define PQC_HQC256_SS_BYTES             32u
+#define PQC_HQC256_KEYGEN_RAND_BYTES    32u
+#define PQC_HQC256_ENCAPS_RAND_BYTES    48u
+
+#define PQC_QUAD_PK_BYTES               30357u
+#define PQC_QUAD_SK_BYTES               46352u
+#define PQC_QUAD_CT_BYTES               37717u
+#define PQC_QUAD_SEED_BYTES             240u
+
 #define PQC_MLDSA87_PK_BYTES            2592u
 #define PQC_MLDSA87_SK_BYTES            4896u
 #define PQC_MLDSA87_SIG_BYTES           4627u
@@ -59,6 +73,8 @@ extern "C" {
 #define PQC_STREAM_HYBRID_HEADER_BYTES  1640u
 #define PQC_STREAM_TRIPLE_HEADER_BYTES  23336u
 #define PQC_STREAM_FRODO_HEADER_BYTES   21736u
+#define PQC_STREAM_QUAD_HEADER_BYTES    37757u
+#define PQC_STREAM_HQC_HEADER_BYTES     14461u
 #define PQC_GCM_TAG_BYTES               16u
 #define PQC_COMMIT_TAG_BYTES            32u
 
@@ -66,7 +82,7 @@ extern "C" {
 #define PQC_ERR_INVALID_PTR             (-100)
 #define PQC_ERR_INVALID_SLOT            (-101)
 
-/* Live 7-pillar parameter rigidity audit (returns 0x7f when all pass) */
+/* Live 8-pillar parameter rigidity audit (returns 0xff when all pass) */
 uint32_t wasm_verify_parameter_rigidity(void);
 
 /* FIPS 202 / SP 800-185 */
@@ -106,6 +122,12 @@ int32_t wasm_frodokem1344_keygen_internal(const uint8_t *rand112, uint8_t *pk, u
 int32_t wasm_frodokem1344_encaps_internal(const uint8_t *pk, const uint8_t *rand96, uint8_t *ct, uint8_t *ss32);
 int32_t wasm_frodokem1344_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss32);
 
+/* HQC-5 (NIST Round 4 Code-Based KEM v5.1.0), quasi-cyclic syndrome decoding.
+ * seed32 = seed_kem; rand48 = m[32] || salt[16]. */
+int32_t wasm_hqc256_keygen_internal(const uint8_t *seed32, uint8_t *pk, uint8_t *sk);
+int32_t wasm_hqc256_encaps_internal(const uint8_t *pk, const uint8_t *rand48, uint8_t *ct, uint8_t *ss32);
+int32_t wasm_hqc256_decaps(const uint8_t *ct, const uint8_t *sk, uint8_t *ss32);
+
 /* FIPS 204 ML-DSA-87 */
 int32_t wasm_mldsa87_keygen_internal(const uint8_t *seed32, uint8_t *pk, uint8_t *sk);
 int32_t wasm_mldsa87_sign_internal(const uint8_t *sk, const uint8_t *msg, size_t msg_len,
@@ -144,6 +166,8 @@ int32_t pqc_drbg_zeroize_ctx(void *state);
 int32_t wasm_hybrid_keygen_internal(const uint8_t *seed96, uint8_t *pk, uint8_t *sk);
 /* seed208 = mlkem_d[32] || mlkem_z[32] || x25519_sk[32] || frodo_rand[112] */
 int32_t wasm_triple_keygen_internal(const uint8_t *seed208, uint8_t *pk, uint8_t *sk);
+/* seed240 = mlkem_d[32] || mlkem_z[32] || x25519_sk[32] || frodo_rand[112] || hqc_seed[32] */
+int32_t wasm_quad_keygen_internal(const uint8_t *seed240, uint8_t *pk, uint8_t *sk);
 int32_t wasm_vault_seal(uint8_t suite, const uint8_t *pk, size_t pk_len,
                         const uint8_t *pt, size_t pt_len,
                         const uint8_t *aad, size_t aad_len,

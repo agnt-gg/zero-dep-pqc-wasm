@@ -19,8 +19,11 @@
 //! - bit 6 (0x40), checked: FrodoKEM-1344 sizes from (n, nbar, log q, B), the error table's
 //!   ordering and saturation, the sampler at its extreme inputs, and the decode margin at its
 //!   boundaries for all 16 nibbles.
+//! - bit 7 (0x80), derived: HQC-5 parameters (n=57637, n1=90, n2=640, k=32, t=29), GF(2^8)
+//!   primitive element alpha=0x03 (order 255 mod 0x11B), all 59 Reed-Solomon generator
+//!   polynomial coefficients recomputed from alpha, and division-free Barrett reduction mod 57637.
 //!
-//! Complete pass = 0x7F.
+//! Complete pass = 0xFF.
 
 use crate::keccak::{compute_keccak_rc, KECCAK_RC};
 
@@ -220,6 +223,67 @@ fn check_frodokem1344_rigidity() -> bool {
     true
 }
 
+fn check_hqc256_rigidity() -> bool {
+    use crate::hqc256::{
+        barrett_reduce, compute_rs_gen_poly, gf_inverse, gf_mul, gf_mul_const, CT_BYTES, G,
+        GF_ALPHA, GF_MUL_ORDER, GF_POLY, K, N, N1, N2, OMEGA, OMEGA_E, OMEGA_R, PK_BYTES,
+        REJECTION_THRESHOLD, RS_GEN_POLY, SK_BYTES, T,
+    };
+    if N != 57_637
+        || N1 != 90
+        || N2 != 640
+        || K != 32
+        || T != 29
+        || G != 59
+        || OMEGA != 132
+        || OMEGA_E != 150
+        || OMEGA_R != 150
+        || GF_POLY != 0x11B
+        || GF_ALPHA != 0x03
+        || PK_BYTES != 7_237
+        || SK_BYTES != 32
+        || CT_BYTES != 14_421
+    {
+        return false;
+    }
+    // Verify alpha = 0x03 has exact multiplicative order 255 in GF(2^8) mod 0x11B
+    let mut cur: u8 = 1;
+    let mut i = 1usize;
+    while i < GF_MUL_ORDER {
+        cur = gf_mul(cur, GF_ALPHA);
+        if cur == 1 {
+            return false;
+        }
+        i += 1;
+    }
+    if gf_mul(cur, GF_ALPHA) != 1 {
+        return false;
+    }
+    // Verify runtime gf_mul / gf_inverse match algebraic GF(2^8) on boundary values
+    if gf_inverse(0) != 0
+        || gf_mul(GF_ALPHA, gf_inverse(GF_ALPHA)) != 1
+        || gf_mul(0xFF, gf_inverse(0xFF)) != 1
+        || gf_mul(0x57, 0x83) != gf_mul_const(0x57, 0x83)
+    {
+        return false;
+    }
+    // Recompute all 59 RS generator polynomial coefficients and match RS_GEN_POLY
+    let derived_gen = compute_rs_gen_poly();
+    let mut k = 0;
+    while k < G {
+        if RS_GEN_POLY[k] != derived_gen[k] {
+            return false;
+        }
+        k += 1;
+    }
+    // Check division-free Barrett reduction mod 57637 at exact boundaries
+    barrett_reduce(0) == 0
+        && barrett_reduce((N as u32) - 1) == (N as u32) - 1
+        && barrett_reduce(N as u32) == 0
+        && barrett_reduce(REJECTION_THRESHOLD - 1) == (N as u32) - 1
+        && barrett_reduce(REJECTION_THRESHOLD) == 0
+}
+
 pub fn verify_parameter_rigidity() -> u32 {
     let mut mask: u32 = 0;
     if check_keccak_lfsr() {
@@ -242,6 +306,9 @@ pub fn verify_parameter_rigidity() -> u32 {
     }
     if check_frodokem1344_rigidity() {
         mask |= 0x40;
+    }
+    if check_hqc256_rigidity() {
+        mask |= 0x80;
     }
     mask
 }

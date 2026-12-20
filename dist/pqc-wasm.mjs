@@ -13,6 +13,8 @@ export const PARAMS = Object.freeze({
   hybrid: { pkBytes: 1600, skBytes: 3232, ctBytes: 1600, ssBytes: 32 },
   frodokem1344: { pkBytes: 21520, skBytes: 43088, ctBytes: 21696, ssBytes: 32, keygenRandBytes: 112, encapsRandBytes: 96 },
   triple: { pkBytes: 23120, skBytes: 46320, ctBytes: 23296, seedBytes: 208 },
+  hqc256: { pkBytes: 7237, skBytes: 32, ctBytes: 14421, ssBytes: 32, keygenRandBytes: 32, encapsRandBytes: 48 },
+  quad: { pkBytes: 30357, skBytes: 46352, ctBytes: 37717, seedBytes: 240 },
   mldsa87: { pkBytes: 2592, skBytes: 4896, sigBytes: 4627 },
   slhdsa256s: { pkBytes: 64, skBytes: 128, sigBytes: 29792 },
   hybridSig: { pkBytes: 2656, skBytes: 5024, sigBytes: 34419, seedBytes: 128, randBytes: 64 },
@@ -21,8 +23,10 @@ export const PARAMS = Object.freeze({
     HYBRID_X25519_MLKEM1024: 2,
     TRIPLE_HYBRID: 3,
     PURE_FRODOKEM1344: 4,
+    QUAD_HYBRID: 5,
+    PURE_HQC256: 6,
   },
-  stream: { pureHeaderBytes: 1608, hybridHeaderBytes: 1640, tripleHeaderBytes: 23336, frodoHeaderBytes: 21736, tagBytes: 16 },
+  stream: { pureHeaderBytes: 1608, hybridHeaderBytes: 1640, tripleHeaderBytes: 23336, frodoHeaderBytes: 21736, quadHeaderBytes: 37757, hqcHeaderBytes: 14461, tagBytes: 16 },
   maxKeySlots: 8,
 });
 
@@ -37,6 +41,10 @@ export function suiteParams(suite) {
       return { pkBytes: PARAMS.triple.pkBytes, skBytes: PARAMS.triple.skBytes, ctBytes: PARAMS.triple.ctBytes };
     case PARAMS.suite.PURE_FRODOKEM1344:
       return { pkBytes: PARAMS.frodokem1344.pkBytes, skBytes: PARAMS.frodokem1344.skBytes, ctBytes: PARAMS.frodokem1344.ctBytes };
+    case PARAMS.suite.QUAD_HYBRID:
+      return { pkBytes: PARAMS.quad.pkBytes, skBytes: PARAMS.quad.skBytes, ctBytes: PARAMS.quad.ctBytes };
+    case PARAMS.suite.PURE_HQC256:
+      return { pkBytes: PARAMS.hqc256.pkBytes, skBytes: PARAMS.hqc256.skBytes, ctBytes: PARAMS.hqc256.ctBytes };
     default:
       throw new Error(`Unknown APQW/APQS suite ${suite}`);
   }
@@ -52,6 +60,10 @@ function slotSeedBytes(suite) {
       return PARAMS.triple.seedBytes;
     case PARAMS.suite.PURE_FRODOKEM1344:
       return PARAMS.frodokem1344.keygenRandBytes;
+    case PARAMS.suite.QUAD_HYBRID:
+      return PARAMS.quad.seedBytes;
+    case PARAMS.suite.PURE_HQC256:
+      return PARAMS.hqc256.keygenRandBytes;
     default:
       throw new Error(`Unknown APQW/APQS suite ${suite}`);
   }
@@ -67,6 +79,10 @@ function streamHeaderBytes(suite) {
       return PARAMS.stream.tripleHeaderBytes;
     case PARAMS.suite.PURE_FRODOKEM1344:
       return PARAMS.stream.frodoHeaderBytes;
+    case PARAMS.suite.QUAD_HYBRID:
+      return PARAMS.stream.quadHeaderBytes;
+    case PARAMS.suite.PURE_HQC256:
+      return PARAMS.stream.hqcHeaderBytes;
     default:
       throw new Error(`Unknown APQS suite ${suite}`);
   }
@@ -253,7 +269,7 @@ export async function loadPqcWasm(wasmSource) {
     verifyParameterRigidity() {
       const mask = exp.wasm_verify_parameter_rigidity() >>> 0;
       return {
-        ok: mask === 0x7f,
+        ok: mask === 0xff,
         mask,
         hex: '0x' + mask.toString(16),
         pillars: {
@@ -264,6 +280,7 @@ export async function loadPqcWasm(wasmSource) {
           mldsa87NttZetas: Boolean(mask & 0x10),
           slhdsa256sHashOnly: Boolean(mask & 0x20),
           frodokem1344UnstructuredLwe: Boolean(mask & 0x40),
+          hqc256CodeBased: Boolean(mask & 0x80),
         },
       };
     },
@@ -444,7 +461,69 @@ export async function loadPqcWasm(wasmSource) {
       }
     },
 
-    /** Unified keygen dispatcher for any `PARAMS.suite.*` (1..=4). */
+    /** NIST Round 4 HQC-5 (v5.1.0 code-based KEM; zero lattices, zero elliptic curves). */
+    hqc256Keygen(seed32) {
+      const s = seed32 ? toBytes(seed32) : randomBytes(PARAMS.hqc256.keygenRandBytes, 'hqc-kg');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [sp] = write(s);
+          const pkp = alloc(PARAMS.hqc256.pkBytes);
+          const skp = alloc(PARAMS.hqc256.skBytes);
+          const rc = exp.wasm_hqc256_keygen_internal(sp, pkp, skp);
+          if (rc !== 0) throw new Error(`HQC-5 keygen failed (code ${rc})`);
+          return { publicKey: read(pkp, PARAMS.hqc256.pkBytes), secretKey: read(skp, PARAMS.hqc256.skBytes) };
+        });
+      } finally {
+        if (!seed32) s.fill(0);
+      }
+    },
+
+    hqc256Encaps(publicKey, rand48) {
+      const r = rand48 ? toBytes(rand48) : randomBytes(PARAMS.hqc256.encapsRandBytes, 'hqc-enc');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [pkp] = write(publicKey);
+          const [rp] = write(r);
+          const ctp = alloc(PARAMS.hqc256.ctBytes);
+          const ssp = alloc(PARAMS.hqc256.ssBytes);
+          const rc = exp.wasm_hqc256_encaps_internal(pkp, rp, ctp, ssp);
+          if (rc !== 0) throw new Error(`HQC-5 encaps failed (code ${rc})`);
+          return { ciphertext: read(ctp, PARAMS.hqc256.ctBytes), sharedSecret: read(ssp, PARAMS.hqc256.ssBytes) };
+        });
+      } finally {
+        if (!rand48) r.fill(0);
+      }
+    },
+
+    hqc256Decaps(ciphertext, secretKey) {
+      return withArena(({ alloc, write, read }) => {
+        const [ctp] = write(ciphertext);
+        const [skp] = write(secretKey);
+        const ssp = alloc(PARAMS.hqc256.ssBytes);
+        const rc = exp.wasm_hqc256_decaps(ctp, skp, ssp);
+        if (rc !== 0) throw new Error(`HQC-5 decaps failed (code ${rc})`);
+        return read(ssp, PARAMS.hqc256.ssBytes);
+      });
+    },
+
+    /** Four-Family Quad-Hybrid keypair: X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5. */
+    quadKeygen(seed240) {
+      const s = seed240 ? toBytes(seed240) : randomBytes(PARAMS.quad.seedBytes, 'quad-kg');
+      try {
+        return withArena(({ alloc, write, read }) => {
+          const [sp] = write(s);
+          const pkp = alloc(PARAMS.quad.pkBytes);
+          const skp = alloc(PARAMS.quad.skBytes);
+          const rc = exp.wasm_quad_keygen_internal(sp, pkp, skp);
+          if (rc !== 0) throw new Error(`Quad-Hybrid keygen failed (code ${rc})`);
+          return { publicKey: read(pkp, PARAMS.quad.pkBytes), secretKey: read(skp, PARAMS.quad.skBytes) };
+        });
+      } finally {
+        if (!seed240) s.fill(0);
+      }
+    },
+
+    /** Unified keygen dispatcher for any `PARAMS.suite.*` (1..=6). */
     keygen(suite = PARAMS.suite.HYBRID_X25519_MLKEM1024, seed = null) {
       switch (suite) {
         case PARAMS.suite.PURE_MLKEM1024:
@@ -455,6 +534,10 @@ export async function loadPqcWasm(wasmSource) {
           return this.tripleKeygen(seed);
         case PARAMS.suite.PURE_FRODOKEM1344:
           return this.frodokem1344Keygen(seed);
+        case PARAMS.suite.QUAD_HYBRID:
+          return this.quadKeygen(seed);
+        case PARAMS.suite.PURE_HQC256:
+          return this.hqc256Keygen(seed);
         default:
           throw new Error(`Unknown suite ${suite}`);
       }

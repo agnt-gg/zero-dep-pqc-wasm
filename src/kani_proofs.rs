@@ -200,7 +200,7 @@ fn kani_mldsa_make_and_use_hint_exact() {
 #[kani::proof]
 fn kani_envelope_v2_version_pinning_rejects_v1() {
     let suite: u8 = kani::any();
-    kani::assume(suite >= 1 && suite <= 4);
+    kani::assume(suite >= 1 && suite <= 6);
     let mut env = [0u8; 64];
     env[0..4].copy_from_slice(&envelope::ENVELOPE_MAGIC);
     env[4] = envelope::ENVELOPE_VERSION; // v1 header
@@ -253,5 +253,39 @@ fn kani_mldsa_sample_in_ball_ct_byte_exact() {
         assert_eq!(signs, signs0);
         assert_eq!(out[probe], orig_probe);
         assert_eq!(out[b as usize], orig_b);
+    }
+}
+
+#[kani::proof]
+fn kani_hqc256_barrett_reduce_exact() {
+    let x: u32 = kani::any();
+    kani::assume(x < (1u32 << 24));
+    assert_eq!(hqc256::barrett_reduce(x), x % (hqc256::N as u32));
+}
+
+#[kani::proof]
+fn kani_hqc256_gf_mul_and_inverse_exact() {
+    let a: u8 = kani::any();
+    let b: u8 = kani::any();
+    assert_eq!(hqc256::gf_mul(a, b), hqc256::gf_mul_const(a, b));
+    let inv = hqc256::gf_inverse(a);
+    if a == 0 {
+        assert_eq!(inv, 0);
+    } else {
+        assert_eq!(hqc256::gf_mul(a, inv), 1);
+    }
+}
+
+#[kani::proof]
+fn kani_hqc256_rm_encode_byte_distance() {
+    let m: u8 = kani::any();
+    let w = hqc256::rm_encode_byte(m);
+    let wt = w[0].count_ones() + w[1].count_ones() + w[2].count_ones() + w[3].count_ones();
+    if m == 0x00 {
+        assert_eq!(wt, 0);
+    } else if m == 0x80 {
+        assert_eq!(wt, 128);
+    } else {
+        assert_eq!(wt, 64);
     }
 }

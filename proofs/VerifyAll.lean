@@ -3,10 +3,11 @@ import PqcCore.Arithmetic
 import PqcCore.Encryption
 import PqcCore.Hardening
 import PqcCore.Frodo
+import PqcCore.Hqc
 
 /-!
   VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
-  Audits all 55 kernel-checked theorems across 5 proof modules.
+  Audits all 63 kernel-checked theorems across 6 proof modules.
   Every theorem depends strictly on standard Lean axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
   ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
@@ -76,3 +77,13 @@ import PqcCore.Frodo
 #print axioms PqcCore.Frodo.triple_hybrid_sizes_exact
 #print axioms PqcCore.Frodo.kdf_domains_pairwise_distinct
 #print axioms PqcCore.Frodo.hybrid_sig_sizes_exact
+
+-- HQC-5 (v5.1.0), Quad-Hybrid Sizes, Barrett Reduction, GF(2^8), RM(1,7) & 6-Suite Domains (8 theorems)
+#print axioms PqcCore.Hqc.hqc_sizes_exact
+#print axioms PqcCore.Hqc.quad_hybrid_sizes_exact
+#print axioms PqcCore.Hqc.hqc_rejection_threshold_exact
+#print axioms PqcCore.Hqc.hqc_barrett_reduce_exact
+#print axioms PqcCore.Hqc.hqc_gf_alpha_primitive_255
+#print axioms PqcCore.Hqc.hqc_gf_inverse_exact
+#print axioms PqcCore.Hqc.hqc_rm_code_distance
+#print axioms PqcCore.Hqc.all_six_suite_kdf_domains_pairwise_distinct
