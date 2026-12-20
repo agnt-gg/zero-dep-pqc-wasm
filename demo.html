@@ -176,7 +176,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
     <div class="badges">
       <span class="badge ok" id="b-size">WASM 231.8 KB</span>
       <span class="badge ok" id="b-imp">0 Host Imports</span>
-      <span class="badge ok">60 Lean 4 &middot; 20 Kani Proofs</span>
+      <span class="badge ok">55 Lean 4 &middot; 21 Kani Proofs</span>
       <span class="badge" id="b-rig">Rigidity: checking…</span>
       <span class="badge pink">Interop: FIPS 203 / 204 / 205 &middot; ISO FrodoKEM</span>
     </div>
@@ -428,7 +428,7 @@ async function loadPqcWasm(wasmSource) {
   } else {
     const useSimd = Boolean(wasmSource && typeof wasmSource === 'object' && wasmSource.simd);
     const relFile = useSimd ? './pqc_core_simd128.wasm' : './pqc_core.wasm';
-    const wasmUrl = new URL(relFile, import.meta.url);
+    const wasmUrl = new URL(relFile, (globalThis.location ? globalThis.location.href : 'about:blank'));
     if (wasmUrl.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
       const { readFile } = await import('node:fs/promises');
       wasmBytes = new Uint8Array(await readFile(wasmUrl));

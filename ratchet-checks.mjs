@@ -1044,6 +1044,19 @@ try {
       if (/https?:\/\//i.test(demoHtml)) {
         throw new Error('demo.html contains external http(s):// URL');
       }
+      // Verify every classic inline <script> parses cleanly in V8 (catches ESM-only syntax like import.meta)
+      const vm = await import('node:vm');
+      let scriptCount = 0;
+      for (const m of demoHtml.matchAll(/<script(?:\s+([^>]*))?>([\s\S]*?)<\/script>/gi)) {
+        const attrs = m[1] || '';
+        if (!/type\s*=\s*["']?module/i.test(attrs)) {
+          new vm.Script(m[2], { filename: 'demo.html' });
+        }
+        scriptCount++;
+      }
+      if (scriptCount === 0) {
+        throw new Error('demo.html contains no <script> blocks');
+      }
       const { pathToFileURL } = await import('node:url');
       const api = await import(pathToFileURL(wrapperFile).href + '?t=' + Date.now());
       const pqc = await api.loadPqcWasm(wasmBytes);

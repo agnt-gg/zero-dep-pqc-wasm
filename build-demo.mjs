@@ -7,8 +7,8 @@ const wasmBytes = fs.readFileSync(path.join(here, 'dist/pqc_core.wasm'));
 const wasmB64 = wasmBytes.toString('base64');
 
 // Proof counts shown in the header badge. Keep in step with proofs/VerifyAll.lean and `cargo kani`.
-const LEAN_THEOREMS = 60;
-const KANI_PROOFS = 20;
+const LEAN_THEOREMS = 55;
+const KANI_PROOFS = 21;
 
 // Inline local League Spartan & Fira Code woff2 fonts from ../lwe-demo/src/fonts if available
 let fontCss = '';
@@ -26,10 +26,11 @@ if (fs.existsSync(fontsDir)) {
   }
 }
 
-// Strip ESM `export ` keywords so pqc-wasm.mjs embeds cleanly inside an inline module or classic script
+// Strip ESM `export ` keywords and `import.meta.url` so pqc-wasm.mjs embeds cleanly inside a classic <script>
 const wrapperCode = fs
   .readFileSync(path.join(here, 'dist/pqc-wasm.mjs'), 'utf8')
-  .replace(/^export\s+/gm, '');
+  .replace(/^export\s+/gm, '')
+  .replace(/\bimport\.meta\.url\b/g, "(globalThis.location ? globalThis.location.href : 'about:blank')");
 
 const html = `<!doctype html>
 <html lang="en">
