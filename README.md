@@ -8,7 +8,7 @@ Post-quantum cryptography with no single point of trust. Not a standards body, n
 - Live demo (runs offline, makes no network requests): https://agnt.gg/creation?id=IPfK1pfe
 - Objections and answers: [docs/OBJECTIONS.md](docs/OBJECTIONS.md)
 
-> **Status.** Version 1.3.0. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
+> **Status.** Version 1.4.0. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
 
 ## The idea in three sentences
 
@@ -29,7 +29,7 @@ All six suites share one envelope architecture: `APQW` v1 (CMT-1, backward-compa
 
 Every suite also relies on Keccak (SHAKE, KMAC256) and AES-256-GCM.
 
-**Which one?** Suite 2 is the compact default. Suite 3 hedges against structured-lattice cryptanalysis. **Suite 5 (Quad-Hybrid)** spans **four independent hard-problem families** (elliptic curves, structured lattices, unstructured plain LWE, and code-based QCSD) for secrets that must survive decades (~37.7 KB overhead, ~10 ms natively with `PCLMULQDQ` / ~50--80 ms in WASM, paid once per file in streaming mode). Suite 6 removes lattices and elliptic curves completely.
+**Which one?** Suite 2 is the compact default. Suite 3 hedges against structured-lattice cryptanalysis. **Suite 5 (Quad-Hybrid)** spans **four independent hard-problem families** (elliptic curves, structured lattices, unstructured plain LWE, and code-based QCSD) for secrets that must survive decades (~37.7 KB overhead, ~10 ms natively with `PCLMULQDQ` / **22--33 ms** in WASM SIMD128, paid once per file in streaming mode). Suite 6 removes lattices and elliptic curves completely.
 
 Signatures follow the same principle. **ML-DSA-87** is a lattice scheme. **SLH-DSA-SHAKE-256s** uses hash functions only (no lattices, no polynomials, no curves) and is independent of it. Version 1.2.0 ships a stripping-resistant **composite hybrid signature combiner** (`hybridSigKeygen` / `hybridSigSign` / `hybridSigVerify`) that binds both public keys into a domain-separated digest so forgery requires breaking both.
 
@@ -54,32 +54,39 @@ cargo build --release --target wasm32-unknown-unknown
 node ratchet-checks.mjs
 PQC_WASM_SIMD128=1 node ratchet-checks.mjs   # the same 17 gates against the SIMD128 build
 
-# 3. Kernel-check all 63 Lean theorems and print the axioms each one uses
+# 3. Kernel-check all 75 Lean theorems and print the axioms each one uses
 cd proofs
-for m in Rigidity Arithmetic Encryption Hardening Frodo Hqc; do lean -o PqcCore/$m.olean PqcCore/$m.lean; done
+for m in Rigidity Arithmetic Encryption Hardening Frodo Hqc Fortress; do lean -o PqcCore/$m.olean PqcCore/$m.lean; done
 LEAN_PATH=. lean VerifyAll.lean
 cd ..
 
-# 4. Symbolic proofs on the Rust source itself (25 harnesses)
+# 4. Mechanized symbolic protocol proofs (ProVerif 2.05, 10 queries)
+bash proofs/protocol/run_proverif.sh
+
+# 5. Symbolic proofs on the Rust source itself (30 harnesses)
 cargo kani --output-format=terse
 
-# 5. Reproducible WebAssembly benchmarks (portable + SIMD128)
+# 6. Post-LLVM binary CT disassembly audit & 10-guard mutation audit
+python3 verify/binary_ct_audit.py target/release/libpqc_core.a
+python3 verify/mutation_audit.py
+
+# 7. Reproducible WebAssembly benchmarks (portable + SIMD128)
 node verify/bench_wasm.mjs
 
-# 6. Regenerate the FrodoKEM & HQC-5 vectors from the reference response files
+# 8. Regenerate the FrodoKEM & HQC-5 vectors from the reference response files
 node verify/gen_frodo_kats.mjs
 node verify/gen_hqc_kats.mjs
 
-# 7. Reproducible container build with artifact hashes
+# 9. Reproducible container build with artifact hashes
 docker build -f Dockerfile.reproducible .
 ```
 
 What the 17 gates check, in order: no third-party crates; a WASM build with 0 imports; a bytecode audit (0 floating-point opcodes, 0 reachable division or remainder opcodes); the 8-pillar parameter audit (`0xff`); Keccak, AES-GCM and X25519 vectors; ML-KEM-1024 vectors; **all 100 FrodoKEM-1344 reference vectors**; **all 100 NIST HQC-5 v5.1.0 reference vectors**; ML-DSA-87 and SLH-DSA vectors; seal, open and tamper rejection for all six suites; a scan of the whole linear memory for surviving secrets (ML-KEM, FrodoKEM and HQC-5); timing tests; the native test suite; and an end-to-end run through the public JS wrapper and the demo page.
 
-Continuous integration runs the same steps against both the portable and the SIMD128 build, plus Miri, Valgrind taint tracking with a failing exit code, and the 73,003-case differential fuzzer. Current published artifacts:
+Continuous integration runs the same steps against both the portable and the SIMD128 build, plus Miri, Valgrind taint tracking with a failing exit code, post-LLVM binary disassembly auditing, ProVerif 2.05 protocol proofs, the 10-guard security mutation audit, and the 73,003-case differential fuzzer. Current published artifacts:
 
-- `dist/pqc_core.wasm` (283.9 KB) SHA-256 `b01e0d6cdf670f1035391a2de521da0e608f47562e1e081d51b4c787a01cfe55`
-- `dist/pqc_core_simd128.wasm` (323.0 KB) SHA-256 `8879f5ca3065ea662ced62dcdbf4db53602bcd1800b58ca29e2e6bf0cbed631c`
+- `dist/pqc_core.wasm` (284.0 KB) SHA-256 `9b4553d19c5883ac098018e1bd18f83f2fe003b7ef777976c9814bd1209e7790`
+- `dist/pqc_core_simd128.wasm` (324.8 KB) SHA-256 `7b80728b5468cc2a00f841780dc351e44bc4ae3ad4f8a983cd829127c7cd8b18`
 
 ### The 8-pillar parameter audit
 
@@ -102,23 +109,26 @@ Being precise here matters more than a long list.
 
 | Method | Scope | Result |
 |---|---|---|
-| **Lean 4.36.0** kernel proofs | 38 algebraic/codec/protocol invariants + 25 parameter/size/domain checks across 6 modules (incl. HQC-5 Barrett/GF(2^8)/RM(1,7) & all 27 domain labels; trivial `by simp` tautologies pruned) | 63 / 63 theorems; 0 `sorry`, 0 `native_decide`, standard axioms only |
-| **Kani** (CBMC) symbolic proofs | Bit-precise properties of real Rust functions for every possible input (CT helpers, reductions, ML-DSA `make_hint`/`use_hint` & `sample_in_ball_ct_byte`, FrodoKEM sampler/codec, HQC-5 `barrett_reduce`/`gf_mul`/`gf_inverse`/`rm_encode_byte`/`ct_bit_u64`, SP 800-38D GCM limits, DRBG entropy floor, `APQW` v2 version pinning, FFI overlap) | 25 / 25 harnesses |
-| **Miri** | Undefined behaviour and aliasing in the test suite, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, HQC-5 codecs/arithmetic, and 46 KB Suite 3--6 FFI slot paths | 19 tests, 0 findings |
+| **Lean 4.36.0** kernel proofs | 46 algebraic/codec/protocol invariants + 29 parameter/size/domain checks across 7 modules (incl. `Fortress.lean`: nibble-split `clmul4`/`clmul8`, HQC mask/code bounds, Quad KMAC block, CMT-4, hybrid sig, STREAM, X25519 clamp, `ct_stack_burn`) | 75 / 75 theorems; 0 `sorry`, 0 `native_decide`, standard axioms only |
+| **ProVerif 2.05** protocol proofs | Mechanized Dolev-Yao symbolic proofs over `APQW` v2 Quad-Hybrid (secrecy under any 3-of-4 family compromise, CMT-4 non-equivocation, honest-envelope non-malleability), `APQS` v1 streaming, and composite hybrid signatures | 10 / 10 queries TRUE |
+| **Kani** (CBMC) symbolic proofs | Bit-precise properties of real Rust functions for every possible input (CT helpers, reductions, ML-DSA `make_hint`/`use_hint` & `sample_in_ball_ct_byte`, FrodoKEM sampler/codec, HQC-5 arithmetic & `LAST_WORD_MASK`, nibble-split `clmul8`, X25519 clamping, SP 800-38D GCM limits, DRBG entropy floor, `APQW` v2 version & cross-suite pinning, `ct_stack_burn`, FFI overlap) | 30 / 30 harnesses |
+| **Miri** | Undefined behaviour and aliasing in the test suite, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, HQC-5 codecs/arithmetic, 46 KB Suite 3--6 FFI slot paths, and `redteam_10_hostile_ffi_caller_torture` | 20 tests, 0 findings |
 | **Valgrind** taint tracking | Secret-dependent branches and memory indices in X25519, AES-GCM, ML-KEM, ML-DSA-87 signing, FrodoKEM, **HQC-5 (keygen, encaps, both decaps paths)**, and `APQW` v1 & v2 hybrid/triple/quad opens | 0 findings in SIMD (`PCLMULQDQ` + AES-NI + AVX2) and scalar builds |
-| **Timing** (`rdtscp`, paired t-test) | Valid versus rejected ciphertexts, extreme versus random keys, for ML-KEM, FrodoKEM, **HQC-5**, X25519 and AES-GCM | Secondary check (threshold 4.5 within 3 attempts). Development machine (v1.3.0): `-0.17`, `-0.89`, `-0.70`, `+2.73`, `-0.45` on attempt 1/3; WASM `|t| <= 1.88` (portable) and `<= 0.46` (SIMD128). Taint tracking is primary evidence. |
+| **Post-LLVM binary CT audit** | Machine-code disassembly audit (`verify/binary_ct_audit.py`) across compiled Linux SIMD (`210` funcs / `59,276` insns) and scalar (`198` funcs / `60,956` insns) archives | `divOps=0`, `fpOps=0` in both builds |
+| **Mutation & red-team PoCs** | 10-guard security mutation audit (`verify/mutation_audit.py`) + 10 historical exploit PoCs (`src/redteam_pocs.rs`; 39 Rust tests total) | 10 / 10 mutants killed (100.0%); 39 / 39 tests pass |
+| **Timing** (`rdtscp`, paired t-test) | Valid versus rejected ciphertexts, extreme versus random keys, for ML-KEM, FrodoKEM, **HQC-5**, X25519 and AES-GCM | Secondary check (threshold 4.5 within 3 attempts). Development machine (v1.4.0): `+0.07`, `+0.50`, `+0.29`, `+1.62`, `-0.14` on attempt 1/3; WASM `\|t\| <= 1.47` (portable) and `<= 0.72` (SIMD128). Taint tracking is primary evidence. |
 | **Official test vectors** | NIST ACVP, Wycheproof, FrodoKEM reference file, and **NIST Round 4 HQC-5 v5.1.0 reference file** | 486 / 486 |
 | **Differential fuzzing** | Against OpenSSL 3.0.13, SIMD (`PCLMULQDQ` + AES-NI + AVX2) vs scalar, and adversarial `APQW` v1 & v2 mutation across Suites 1--6 | 73,003 / 73,003 cases |
-| **Memory hygiene** | Scan of all 1,792 KB of WASM linear memory after ML-KEM, FrodoKEM & HQC-5 use | 0 surviving secret bytes |
+| **Memory hygiene** | Scan of all 1,792 KB of WASM linear memory after ML-KEM, FrodoKEM & HQC-5 use + 4 KB post-op caller stack scrubbing (`ct_stack_burn`) | 0 surviving secret bytes |
 
 **Not covered, and we say so:**
 
-- There is no machine-checked proof that the full Rust implementations equal the FIPS or ISO specifications. Functional correctness rests on the official vectors and differential tests. The Lean proofs establish mathematical/model facts; Kani establishes bit-precise properties on individual Rust functions.
-- The QROM single-block KMAC256 combiner and CMT-4 security arguments are analytical, not mechanized in EasyCrypt/CryptoVerif.
+- There is no machine-checked proof that the full Rust implementations equal the FIPS or ISO specifications. Functional correctness rests on the official vectors and differential tests. The Lean proofs establish mathematical/model facts; ProVerif establishes symbolic Dolev-Yao protocol properties; Kani establishes bit-precise properties on individual Rust functions.
+- While ProVerif 2.05 mechanically verifies the symbolic Dolev-Yao protocol models, the computational QROM combiner and CMT-4 reductions are analytical, not mechanized in EasyCrypt/CryptoVerif.
 - ML-DSA-87 signing runs under Valgrind taint tracking with constant-time `sample_in_ball_ct` and branch-free rejection checks; ML-DSA keygen (`sample_s_poly` nibble rejection `< 15`, inherent to FIPS 204) is not taint-tracked.
 - Valgrind passes with ten explicit declassification points, each releasing a single public verdict, keygen rejection-sampling acceptance (`hqc256.rs:473`), or already-accepted public signature byte. Find them with `grep -rn declassify_u8 src/`.
 - No tool here addresses power analysis, electromagnetic emanation, fault injection or speculative execution. In a browser, the JIT compiler is outside our control.
-- Native SIMD currently accelerates `x86_64` (AES-NI, PCLMULQDQ, AVX2) and `wasm32` (`simd128`); `aarch64` uses the portable scalar fallback.
+- SIMD accelerates `x86_64` (AES-NI, PCLMULQDQ, AVX2), `wasm32` (`simd128`, incl. `i8x16_swizzle` HQC-5 carryless multiply), and `aarch64` NEON (`mlkem_poly_reduce_neon` and `vqtbl1q_u8` HQC-5 carryless multiply); `aarch64` AES-GCM still uses the portable bitsliced fallback (no ARMv8 Crypto Extensions yet).
 
 ## Known limits
 
@@ -167,20 +177,20 @@ The same functions are available to C and C++ through [`include/pqc_core.h`](inc
 | `x25519.rs` | RFC 7748 | Five-limb field arithmetic, `SecretBuf` scalar and `SecretU64::ct_cswap` ladder |
 | `mlkem1024.rs` | FIPS 203 | Division-free arithmetic (`ct_barrier_u16`), `SecretBuf`, key validation |
 | `frodokem1344.rs` | ISO/IEC 18033-2:2006/Amd 2:2026 | Plain LWE, salted variant, `ct_barrier_u16` sampler, ~65 KB peak decaps stack, no `unsafe` |
-| `hqc256.rs` | NIST Round 4 HQC-5 (v5.1.0) | Code-based QCSD, compile-time RS/GF(2^8) tables, Karatsuba + x86_64 `PCLMULQDQ` dispatch, 6-stage `ct_bit_u64`, padding-bit FO rejection, no `unsafe` |
+| `hqc256.rs` | NIST Round 4 HQC-5 (v5.1.0) | Code-based QCSD, compile-time RS/GF(2^8) tables, Karatsuba + x86_64 `PCLMULQDQ` / WASM SIMD128 `i8x16_swizzle` / AArch64 NEON `vqtbl1q_u8` dispatch, 6-stage `ct_bit_u64`, padding-bit FO rejection, no `unsafe` |
 | `mldsa87.rs` | FIPS 204 | `SecretI32`/`Choice` branch-free norm checks, constant-time `sample_in_ball_ct`, verify-after-sign |
 | `slhdsa256s.rs` | FIPS 205 | Hash-only signatures |
 | `hybrid_sig.rs` | Composite ML-DSA + SLH-DSA | Public-key-bound stripping-resistant combiner, no `unsafe` |
 | `envelope.rs` | `APQW` v1/v2, `APQS` v1 | Six suites (incl. Suite 5 Quad-Hybrid & Suite 6 Pure HQC-5), single-block QROM combiner, CMT-1 (v1) + CMT-4 (v2), `STREAM`, checked `i32` bounds, no `unsafe` |
-| `ct.rs`, `secret.rs` | | `ct_barrier_u8/16/32/64`, secret wrapper types integrated into hot paths, volatile wiping |
+| `ct.rs`, `secret.rs` | | `ct_barrier_u8/16/32/64`, secret wrapper types integrated into hot paths, volatile wiping, 4 KB `ct_stack_burn()` caller stack scrubbing |
 | `rigidity.rs` | | The 8-pillar audit (`0xff`) |
-| `lib.rs`, `ffi.rs` | C ABI | 52-line crate root; `ffi.rs` holds 69 exports with pointer, overlap and length checks, 8 opaque key slots, and caller-owned DRBG & stream contexts (`tests.rs` and `kani_proofs.rs` separated) |
+| `lib.rs`, `ffi.rs` | C ABI | 55-line crate root; `ffi.rs` holds 69 exports with pointer, overlap and length checks, post-op `ct_stack_burn()`, 8 opaque key slots, and caller-owned DRBG & stream contexts (`tests.rs`, `redteam_pocs.rs`, and `kani_proofs.rs` separated) |
 
-Performance on one Intel Core i9-10850K core (`rustc 1.97.1`, Node v22.16.0; reproduced via `verify/ctgrind_bench.c` and `verify/bench_wasm.mjs`): ML-KEM-1024 0.050--0.074 ms native / 0.067--0.099 ms portable WASM / 0.059--0.085 ms SIMD128 WASM; X25519 0.054 ms native / 0.270 ms WASM; AES-256-GCM 1,648.5 MB/s native (AES-NI) / 5.9 MB/s WASM (bitsliced); FrodoKEM-1344 8.0 ms native / 15.0--15.8 ms portable WASM / 9.9--10.3 ms SIMD128 WASM; **HQC-5 0.40 / 0.75 / 1.48 ms native (`PCLMULQDQ`) / 17.1 / 34.1 / 68.4 ms WASM**; **Suite 5 Quad-Hybrid `APQW` v2 (CMT-4) seal/open 9.8 / 10.2 ms native / 51.4 / 86.4 ms portable WASM / 48.3 / 79.3 ms SIMD128 WASM**.
+Performance on one Intel Core i9-10850K core (`rustc 1.97.1`, Node v22.16.0; reproduced via `verify/ctgrind_bench.c` and `verify/bench_wasm.mjs`): ML-KEM-1024 0.049--0.072 ms native / 0.067--0.099 ms portable WASM / 0.059--0.086 ms SIMD128 WASM; X25519 0.057 ms native / 0.271 ms WASM; AES-256-GCM 1,534.3 MB/s native (AES-NI) / 5.9 MB/s WASM (bitsliced); FrodoKEM-1344 8.4--8.6 ms native / 15.0--15.7 ms portable WASM / 9.9--10.2 ms SIMD128 WASM; **HQC-5 0.40 / 0.76 / 1.43 ms native (`PCLMULQDQ`) / 5.47 / 10.83 / 21.83 ms WASM SIMD128 (`i8x16_swizzle`, 3.1x faster than portable 17.2 / 34.3 / 68.7 ms)**; **Suite 5 Quad-Hybrid `APQW` v2 (CMT-4) seal/open 9.34 / 10.01 ms native / 22.10 / 32.78 ms SIMD128 WASM / 51.01 / 85.19 ms portable WASM**.
 
 ## Compatibility
 
-Version 1.3.0 is additive on the wire: Suites 1--4, every `APQW` v1 / v2 / `APQS` v1 envelope, and every v1.0--v1.2 export remain compatible. `verifyParameterRigidity()` adds bit `0x80` (`hqc256CodeBased`) and expects `0xff`. See [CHANGELOG.md](CHANGELOG.md).
+Version 1.4.0 is fully backward-compatible on the wire and ABI with v1.0--v1.3.0: Suites 1--6, every `APQW` v1 / v2 / `APQS` v1 envelope, and all 69 exports remain compatible. `verifyParameterRigidity()` expects `0xff`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

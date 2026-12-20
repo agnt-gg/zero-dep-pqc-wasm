@@ -1,0 +1,71 @@
+(* Mechanized ProVerif Security Proof for Composite Hybrid Signatures
+ * (ML-DSA-87 + SLH-DSA-SHAKE-256s in src/hybrid_sig.rs).
+ *
+ * Proves:
+ *  1. Dual-family unforgeability: even if ML-DSA-87 is completely broken (adversary
+ *     given sk_mldsa), no adversary can forge a composite signature without sk_slh.
+ *  2. Symmetric unforgeability: even if SLH-DSA-256s is completely broken (adversary
+ *     given sk_slh), no adversary can forge a composite signature without sk_mldsa.
+ *  3. Component-stripping, key-substitution, and cross-context replay resistance:
+ *     binding (DOMAIN_COMP, pk_mldsa, pk_slh, ctx, msg) prevents substituting either
+ *     public key half or replaying a signature under another context.
+ *)
+
+free c : channel.
+
+type skey.
+type pkey.
+
+fun pk_mldsa(skey) : pkey.
+fun pk_slh(skey) : pkey.
+
+fun shake_comp(bitstring, pkey, pkey, bitstring, bitstring) : bitstring.
+
+fun sign_mldsa(skey, bitstring, bitstring) : bitstring.
+reduc forall sk: skey, ctx: bitstring, d: bitstring;
+  verify_mldsa(pk_mldsa(sk), ctx, d, sign_mldsa(sk, ctx, d)) = true.
+
+fun sign_slh(skey, bitstring, bitstring) : bitstring.
+reduc forall sk: skey, ctx: bitstring, d: bitstring;
+  verify_slh(pk_slh(sk), ctx, d, sign_slh(sk, ctx, d)) = true.
+
+const DOMAIN_COMP : bitstring.
+const CTX_MLDSA : bitstring.
+const CTX_SLHDSA : bitstring.
+
+event Signed(pkey, pkey, bitstring, bitstring).
+event Verified(pkey, pkey, bitstring, bitstring).
+
+query pm: pkey, ps: pkey, ctx: bitstring, msg: bitstring;
+  event(Verified(pm, ps, ctx, msg)) ==> event(Signed(pm, ps, ctx, msg)).
+
+let HybridSignerVerifier(leak_mldsa: bool, leak_slh: bool) =
+  new sk_m: skey;
+  new sk_s: skey;
+  let pm = pk_mldsa(sk_m) in
+  let ps = pk_slh(sk_s) in
+  out(c, (pm, ps));
+  (if leak_mldsa then out(c, sk_m) else 0) |
+  (if leak_slh then out(c, sk_s) else 0) |
+  (
+    ! (
+      in(c, (msg: bitstring, ctx: bitstring));
+      let digest = shake_comp(DOMAIN_COMP, pm, ps, ctx, msg) in
+      let sig_m = sign_mldsa(sk_m, CTX_MLDSA, digest) in
+      let sig_s = sign_slh(sk_s, CTX_SLHDSA, digest) in
+      event Signed(pm, ps, ctx, msg);
+      out(c, (sig_m, sig_s))
+    )
+  ) | (
+    ! (
+      in(c, (msg: bitstring, ctx: bitstring, sig_m: bitstring, sig_s: bitstring));
+      let digest = shake_comp(DOMAIN_COMP, pm, ps, ctx, msg) in
+      if verify_mldsa(pm, CTX_MLDSA, digest, sig_m) = true then
+      if verify_slh(ps, CTX_SLHDSA, digest, sig_s) = true then
+      event Verified(pm, ps, ctx, msg)
+    )
+  ).
+
+process
+  HybridSignerVerifier(true, false) |
+  HybridSignerVerifier(false, true)

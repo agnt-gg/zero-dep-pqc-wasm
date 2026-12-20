@@ -173,6 +173,15 @@ pub fn ct_zeroize_u64(buf: &mut [u64]) {
     compiler_fence(Ordering::SeqCst);
 }
 
+/// Scrubs up to 4 KB of dead caller stack frames where LLVM may have spilled secret
+/// registers during preceding cryptographic operations. Marked `#[inline(never)]` so
+/// its frame overlays the recently vacated stack region.
+#[inline(never)]
+pub fn ct_stack_burn() {
+    let mut scratch = [0u64; 512];
+    ct_zeroize_u64(&mut scratch);
+}
+
 /// Constant-time equality over equal-length byte slices.
 /// Returns 1 if equal, 0 otherwise.
 #[inline(never)]

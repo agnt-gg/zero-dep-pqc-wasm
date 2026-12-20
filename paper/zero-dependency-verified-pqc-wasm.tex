@@ -28,15 +28,15 @@
 \title{\textbf{Verify, Don't Trust: Assumption-Diverse Post-Quantum Cryptography in a Zero-Dependency WebAssembly Module}\\[4pt]
 \large ML-KEM-1024, FrodoKEM-1344, NIST HQC-5, X25519, ML-DSA-87, SLH-DSA-256s, CMT-4 Envelopes and Composite Hybrid Signatures in One Hermetic Module}
 \author{Nathan Wilbanks \and Annie\\ \textit{AGNT Labs}}
-\date{Technical Report (v1.3.0) --- December 20, 2026}
+\date{Technical Report (v1.4.0) --- December 20, 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Post-quantum cryptography asks its users to trust a great deal at once: a standards body, a parameter choice, a single hard problem, a dependency tree and a platform API. We describe \texttt{pqc\_core} v1.3.0, a from-scratch \texttt{\#![no\_std]} Rust library (16 source files, zero external crates) that compiles to one 283.9\,KB portable (323.0\,KB SIMD128) freestanding WebAssembly module with zero host imports, built so that each of those trust relationships can be checked or removed. Standards are treated as interoperability targets with public test vectors, not as authority. Constants that could conceal a trapdoor are rebuilt from their defining formulas whenever the module loads. Confidentiality can be pinned across six suites spanning \textbf{four independent hard-problem families}: ML-KEM-1024 (structured lattice), X25519 (elliptic curve), FrodoKEM-1344 (unstructured plain LWE), and NIST Round~4 HQC-5 (code-based Quasi-Cyclic Syndrome Decoding).
+Post-quantum cryptography asks its users to trust a great deal at once: a standards body, a parameter choice, a single hard problem, a dependency tree and a platform API. We describe \texttt{pqc\_core} v1.4.0, a from-scratch \texttt{\#![no\_std]} Rust library (16 source files, zero external crates) that compiles to one 284.0\,KB portable (324.8\,KB SIMD128) freestanding WebAssembly module with zero host imports, built so that each of those trust relationships can be checked or removed. Standards are treated as interoperability targets with public test vectors, not as authority. Constants that could conceal a trapdoor are rebuilt from their defining formulas whenever the module loads. Confidentiality can be pinned across six suites spanning \textbf{four independent hard-problem families}: ML-KEM-1024 (structured lattice), X25519 (elliptic curve), FrodoKEM-1344 (unstructured plain LWE), and NIST Round~4 HQC-5 (code-based Quasi-Cyclic Syndrome Decoding).
 
-Versions 1.2.0--1.3.0 introduce \texttt{APQW} v2 (full CMT-4 commitment and 256-bit post-quantum payload integrity over the ciphertext), stripping-resistant composite hybrid signatures (\texttt{ML-DSA-87 + SLH-DSA-SHAKE-256s}), constant-time \texttt{sample\_in\_ball\_ct} so ML-DSA-87 signing runs under Valgrind taint tracking, NIST Round~4 HQC-5 (v5.1.0) with compile-time derived $\mathbb{F}_{2^8}$/RS/RM tables and runtime-dispatched x86\_64 \texttt{PCLMULQDQ} carryless multiplication (0.40/0.75/1.48\,ms natively, zero \texttt{unsafe} in \texttt{hqc256.rs}), Suite~5 Quad-Hybrid (still fitting inside one 136-byte KMAC256 QROM sponge rate block at 133\,B), and Suite~6 Pure HQC-5. Verification comprises 63 kernel-checked Lean~4.36.0 theorems across 6 modules (38 algebraic/codec/protocol invariants; 25 parameter/size/domain checks), 25 Kani~0.68.0 CBMC symbolic proofs on the Rust source, Miri covering 100\% of the \texttt{unsafe} FFI/slot surfaces (19 tests), Valgrind taint tracking with all 10 declassified sites enumerated, hardware and WebAssembly timing tests, 486 official test vectors (incl.\ 100 HQC-5 reference KATs), and 73,003 differential fuzz cases against OpenSSL~3.0.13. \textbf{The library has not been independently audited.}
+Versions 1.2.0--1.4.0 introduce \texttt{APQW} v2 (full CMT-4 commitment and 256-bit post-quantum payload integrity over the ciphertext), stripping-resistant composite hybrid signatures (\texttt{ML-DSA-87 + SLH-DSA-SHAKE-256s}), constant-time \texttt{sample\_in\_ball\_ct} so ML-DSA-87 signing runs under Valgrind taint tracking, NIST Round~4 HQC-5 (v5.1.0) with compile-time derived $\mathbb{F}_{2^8}$/RS/RM tables and constant-time carryless multiplication across x86\_64 \texttt{PCLMULQDQ} (0.40/0.76/1.43\,ms), WASM SIMD128 \texttt{i8x16\_swizzle} (5.47/10.83/21.83\,ms, 3.1$\times$ faster than portable WASM), and AArch64 NEON \texttt{vqtbl1q\_u8} (zero \texttt{unsafe} in \texttt{hqc256.rs}), 4\,KB post-operation caller stack-frame scrubbing (\texttt{ct\_stack\_burn}), Suite~5 Quad-Hybrid (fitting inside one 136-byte KMAC256 QROM sponge rate block at 133\,B), and Suite~6 Pure HQC-5. Verification comprises 75 kernel-checked Lean~4.36.0 theorems across 7 modules, 10 mechanized ProVerif~2.05 symbolic protocol queries (\texttt{10/10} true), 30 Kani~0.68.0 CBMC symbolic proofs on the Rust source, Miri covering 100\% of the \texttt{unsafe} FFI/slot surfaces plus hostile-caller FFI torture (20 tests), Valgrind taint tracking with all 10 declassified sites enumerated, a post-LLVM binary constant-time disassembly audit (\texttt{0} div/FP ops across 210 SIMD and 198 scalar secret-handling functions), a 10-guard cryptographic mutation audit (100\% kill rate) alongside 10 historical exploit PoC regression tests, hardware and WebAssembly timing tests, 486 official test vectors, and 73,003 differential fuzz cases against OpenSSL~3.0.13. \textbf{The library has not been independently audited.}
 \end{abstract}
 
 \section{The problem is trust, not only mathematics}
@@ -79,7 +79,7 @@ ML-KEM is efficient because its lattices have algebraic structure: polynomials o
 The library ships only the highest ML-KEM and ML-DSA levels. FrodoKEM-1344~\cite{frodo} supplies the unstructured complement: its public matrix is a generic $1344 \times 1344$ matrix over $\mathbb{Z}_{2^{16}}$ with no polynomial ring, module structure, or NTT. It is specified in ISO/IEC~18033-2:2006/Amd~2:2026~\cite{iso18033} and recommended in BSI~TR-02102-1~\cite{bsi}. It is roughly $130\times$--$150\times$ slower than ML-KEM-1024 and $14\times$ larger, which is what the absence of structure costs.
 
 \paragraph{Why HQC-5.}
-FrodoKEM removes algebraic ring structure, but both ML-KEM and FrodoKEM still rest on Learning With Errors. Version~1.3.0 adds NIST Round~4 HQC-5 (v5.1.0)~\cite{hqc2025}, a Category~5 code-based KEM resting on Quasi-Cyclic Syndrome Decoding (QCSD) over $\mathbb{F}_2[X]/(X^n - 1)$ ($n = 57{,}637$ prime)---completely independent of both lattices and elliptic curves. Messages are protected by a concatenated Reed--Solomon $[90,32,59]$ ($t=29$) and $5\times$-duplicated Reed--Muller $\mathrm{RM}(1,7)$ code ($n_1 n_2 = 57{,}600$, $\mathrm{DFR} < 2^{-256}$), with compact keys ($\mathrm{pk} = 7{,}237$\,B, $\mathrm{sk} = 32$\,B master seed, $\mathrm{ct} = 14{,}421$\,B). Our clean-room \texttt{src/hqc256.rs} (zero \texttt{unsafe}) derives every $\mathbb{F}_{2^8}$ (mod \texttt{0x11B}, $\alpha = \texttt{0x03}$) and Reed--Solomon generator table at compile time, replaces variable shifts with a 6-stage constant-shift barrel shifter (\texttt{ct\_bit\_u64}), enforces strict Fujisaki--Okamoto padding-bit rejection on the unused top 27 bits of \texttt{u[7204]}, and dispatches binary polynomial schoolbook sub-products to x86\_64 \texttt{PCLMULQDQ} via runtime CPUID detection (0.40/0.75/1.48\,ms natively). Stacking all four families into Suite~5 Quad-Hybrid (\texttt{X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5}) adds only 0.56\,ms over Suite~3 natively while hedging against a breakthrough in any three of the four hard-problem families.
+FrodoKEM removes algebraic ring structure, but both ML-KEM and FrodoKEM still rest on Learning With Errors. Version~1.3.0 adds NIST Round~4 HQC-5 (v5.1.0)~\cite{hqc2025}, a Category~5 code-based KEM resting on Quasi-Cyclic Syndrome Decoding (QCSD) over $\mathbb{F}_2[X]/(X^n - 1)$ ($n = 57{,}637$ prime)---completely independent of both lattices and elliptic curves. Messages are protected by a concatenated Reed--Solomon $[90,32,59]$ ($t=29$) and $5\times$-duplicated Reed--Muller $\mathrm{RM}(1,7)$ code ($n_1 n_2 = 57{,}600$, $\mathrm{DFR} < 2^{-256}$), with compact keys ($\mathrm{pk} = 7{,}237$\,B, $\mathrm{sk} = 32$\,B master seed, $\mathrm{ct} = 14{,}421$\,B). Our clean-room \texttt{src/hqc256.rs} (zero \texttt{unsafe}) derives every $\mathbb{F}_{2^8}$ (mod \texttt{0x11B}, $\alpha = \texttt{0x03}$) and Reed--Solomon generator table at compile time, replaces variable shifts with a 6-stage constant-shift barrel shifter (\texttt{ct\_bit\_u64}), enforces strict Fujisaki--Okamoto padding-bit rejection on the unused top 27 bits of \texttt{u[7204]}, and dispatches binary polynomial schoolbook sub-products to x86\_64 \texttt{PCLMULQDQ} (0.40/0.76/1.43\,ms natively), WASM SIMD128 \texttt{i8x16\_swizzle} (5.47/10.83/21.83\,ms), and AArch64 NEON \texttt{vqtbl1q\_u8}. Stacking all four families into Suite~5 Quad-Hybrid (\texttt{X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5}) adds under 1.7\,ms over Suite~3 natively while hedging against a breakthrough in any three of the four hard-problem families.
 
 \paragraph{The QROM combiner and binding.}
 Each component KEM yields a 32-byte secret. For Suite~3 under \texttt{APQW} v2 the session keys are
@@ -150,7 +150,7 @@ Table~\ref{tab:inventory} lists the sixteen \texttt{\#![no\_std]} source files. 
 
 \begin{table}[t]
 \centering
-\caption{Source inventory of \texttt{pqc\_core} v1.3.0 (16 \texttt{\#![no\_std]} files, 0 crates; \texttt{tests.rs} and \texttt{kani\_proofs.rs} separated).}
+\caption{Source inventory of \texttt{pqc\_core} v1.4.0 (16 \texttt{\#![no\_std]} files, 0 crates; \texttt{tests.rs}, \texttt{redteam\_pocs.rs} and \texttt{kani\_proofs.rs} separated).}
 \label{tab:inventory}
 \footnotesize
 \begin{tabular}{@{}l>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{8.0cm}@{}}
@@ -162,14 +162,14 @@ Table~\ref{tab:inventory} lists the sixteen \texttt{\#![no\_std]} source files. 
 \texttt{x25519.rs} & RFC~7748 & Five 51-bit limbs; \texttt{SecretBuf} scalar and \texttt{SecretU64::ct\_cswap} ladder \\
 \texttt{mlkem1024.rs} & FIPS~203 & Division-free reduction/compress with \texttt{ct\_barrier}, key validation, \texttt{SecretBuf} \\
 \texttt{frodokem1344.rs} & ISO/IEC 18033-2 Amd~2 & Salted plain LWE; \texttt{ct\_barrier\_u16} sampler; scoped/reused decaps buffers ($\approx 65$\,KB stack); zero \texttt{unsafe} \\
-\texttt{hqc256.rs} & NIST Round~4 HQC-5 & Code-based QCSD ($n=57{,}637$); compile-time RS/GF tables; Karatsuba + \texttt{PCLMULQDQ} dispatch; 6-stage \texttt{ct\_bit\_u64}; zero \texttt{unsafe} \\
+\texttt{hqc256.rs} & NIST Round~4 HQC-5 & Code-based QCSD ($n=57{,}637$); compile-time RS/GF tables; Karatsuba + \texttt{PCLMULQDQ} / WASM \texttt{i8x16\_swizzle} / NEON \texttt{vqtbl1q\_u8} dispatch; 6-stage \texttt{ct\_bit\_u64}; zero \texttt{unsafe} \\
 \texttt{mldsa87.rs} & FIPS~204 & Branch-free norm checks via \texttt{SecretI32}/\texttt{Choice}; constant-time \texttt{sample\_in\_ball\_ct}; verify-after-sign \\
 \texttt{slhdsa256s.rs} & FIPS~205 & Hash-only Category~5 signatures; iterative treehash ($<1$\,KB stack) \\
 \texttt{hybrid\_sig.rs} & Composite ML-DSA+SLH & Public-key-bound stripping-resistant combiner; zero \texttt{unsafe} \\
 \texttt{envelope.rs} & \texttt{APQW} v1/v2, \texttt{APQS} v1 & Six suites (incl.\ Quad-Hybrid \& Pure HQC-5), single-block QROM combiner, CMT-1/CMT-4, \texttt{STREAM}, checked \texttt{i32} lengths; zero \texttt{unsafe} \\
-\texttt{ct.rs}, \texttt{secret.rs} & & \texttt{ct\_barrier\_u8/16/32/64}, volatile wiping, \texttt{SecretU8/16/32/64}, \texttt{SecretI32}, \texttt{Choice}, \texttt{SecretBuf}, \texttt{declassify\_u8} \\
+\texttt{ct.rs}, \texttt{secret.rs} & & \texttt{ct\_barrier\_u8/16/32/64}, volatile wiping, 4\,KB \texttt{ct\_stack\_burn()}, \texttt{SecretU8/16/32/64}, \texttt{SecretI32}, \texttt{Choice}, \texttt{SecretBuf}, \texttt{declassify\_u8} \\
 \texttt{rigidity.rs} & & 8-pillar parameter self-audit (\texttt{0xff}) \\
-\texttt{lib.rs}, \texttt{ffi.rs} & C ABI & 52-line crate root; 69 WASM/C exports with pointer/overlap checks, 8 opaque key slots, caller-owned \texttt{pqc\_drbg\_*\_ctx} and \texttt{pqc\_stream\_*\_ctx} \\
+\texttt{lib.rs}, \texttt{ffi.rs} & C ABI & 55-line crate root; 69 WASM/C exports with pointer/overlap checks, post-op \texttt{ct\_stack\_burn()}, 8 opaque key slots, caller-owned \texttt{pqc\_drbg\_*\_ctx} and \texttt{pqc\_stream\_*\_ctx} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -182,32 +182,36 @@ On load, the module runs eight checks and returns \texttt{0xff} if all pass. Fiv
 
 \begin{table}[t]
 \centering
-\caption{Verification evidence for v1.3.0. Every row is reproduced locally and in continuous integration.}
+\caption{Verification evidence for v1.4.0. Every row is reproduced locally and in continuous integration.}
 \label{tab:verify}
 \footnotesize
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{7.4cm}>{\raggedright\arraybackslash}p{4.3cm}@{}}
 \toprule
 \textbf{Method} & \textbf{Scope} & \textbf{Result} \\
 \midrule
-Lean 4.36.0 & 63 theorems across 6 modules (38 algebraic/codec/protocol invariants; 25 parameter/size/domain checks; trivial \texttt{by simp} lemmas pruned) & 63 / 63 kernel-checked; 0 \texttt{sorry}, 0 \texttt{native\_decide}; standard axioms only \\
-Kani 0.68.0 (CBMC) & Bit-precise symbolic proofs directly on Rust functions (incl.\ \texttt{sample\_in\_ball\_ct\_byte} and 4 HQC-5 harnesses) & 25 / 25 harnesses \\
-Miri & Undefined behaviour and aliasing across core, \texttt{APQW} v2, \texttt{sample\_in\_ball\_ct}, \texttt{pqc\_stream\_*\_ctx}, HQC-5 codecs, and 46\,KB Suite~3--6 FFI slots & 19 tests, 0 findings \\
+Lean 4.36.0 & 75 theorems across 7 modules (46 algebraic/codec/protocol invariants; 29 parameter/size/domain checks; incl.\ \texttt{Fortress.lean}) & 75 / 75 kernel-checked; 0 \texttt{sorry}, 0 \texttt{native\_decide}; standard axioms only \\
+ProVerif 2.05 & Mechanized Dolev--Yao symbolic protocol models (\texttt{APQW} v2 Quad-Hybrid 3-of-4 compromise + CMT-4, \texttt{APQS} v1, hybrid sig) & 10 / 10 queries verified TRUE \\
+Kani 0.68.0 (CBMC) & Bit-precise symbolic proofs directly on Rust functions (incl.\ \texttt{sample\_in\_ball\_ct\_byte}, nibble-split \texttt{clmul8}, HQC-5, \texttt{ct\_stack\_burn}) & 30 / 30 harnesses \\
+Miri & Undefined behaviour and aliasing across core, \texttt{APQW} v2, \texttt{sample\_in\_ball\_ct}, \texttt{pqc\_stream\_*\_ctx}, HQC-5 codecs, 46\,KB slots, and hostile FFI torture & 20 tests, 0 findings \\
 Valgrind 3.22.0 & Secret-dependent branches and indices (SIMD + scalar), incl.\ ML-DSA-87 signing, HQC-5 KEM, and Suite~2/3/5 \texttt{APQW} v2 opens & 0 findings (CI \texttt{--error-exitcode=1}); 10 explicit \texttt{declassify\_u8} sites \\
-Hardware timing & Native RDTSCP paired $t$-test (25k pairs; 2k FrodoKEM; 1k HQC-5) & PASS attempt 1/3: $-0.17$, $-0.89$, $-0.70$, $+2.73$, $-0.45$ ($|t| < 4.5$) \\
-WebAssembly timing & Portable and SIMD128 WASM paired timing gate (incl.\ HQC-5) & PASS attempt 1/3: $|t| \le 1.88$ (portable), $|t| \le 0.46$ (SIMD128) \\
+Binary CT audit & Post-LLVM \texttt{objdump} audit (\texttt{verify/binary\_ct\_audit.py}) over Linux SIMD (210 funcs / 59,276 insns) and scalar (198 funcs / 60,956 insns) & \texttt{divOps=0}, \texttt{fpOps=0} in both builds \\
+Mutation \& PoCs & 10-guard cryptographic mutation audit (\texttt{verify/mutation\_audit.py}) + 10 historical exploit PoCs (\texttt{redteam\_pocs.rs}; 39 tests) & 10 / 10 mutants killed (100\%); 39 / 39 Rust tests pass \\
+Hardware timing & Native RDTSCP paired $t$-test (25k pairs; 2k FrodoKEM; 1k HQC-5) & PASS attempt 1/3: $+0.07$, $+0.50$, $+0.29$, $+1.62$, $-0.14$ ($|t| < 4.5$) \\
+WebAssembly timing & Portable and SIMD128 WASM paired timing gate (incl.\ HQC-5) & PASS attempt 1/3: $|t| \le 1.47$ (portable), $|t| \le 0.72$ (SIMD128) \\
 Official vectors & NIST ACVP (FIPS~202--205), Wycheproof, FrodoKEM \& HQC-5 \texttt{.rsp} & 486 / 486 \\
 Differential fuzzing & OpenSSL~3.0.13, SIMD (\texttt{PCLMULQDQ}/AVX2) vs.\ scalar, Suites~1--6 tamper & 73,003 / 73,003 (0 discrepancies) \\
-WASM audit & 183 reachable functions (69 exports); 1,792\,KB linear memory & 0 imports, 0 floats, 0 reachable div/rem; 0 secret bytes left \\
+WASM audit & 184 reachable functions (69 exports); 1,792\,KB linear memory + 4\,KB \texttt{ct\_stack\_burn} & 0 imports, 0 floats, 0 reachable div/rem; 0 secret bytes left \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Lean~4 taxonomy.}
-To avoid conflating lightweight sanity checks with substantive proofs, trivial 1-line \texttt{by simp} model tautologies were pruned in v1.2.1 and the 63 kernel-checked Lean~4.36.0 theorems across 6 modules (zero \texttt{sorry}, zero \texttt{native\_decide}, standard axioms only) are partitioned into two classes:
+\paragraph{Lean~4 (75 theorems) \& ProVerif~2.05 (10 protocol queries).}
+To avoid conflating lightweight sanity checks with substantive proofs, the 75 kernel-checked Lean~4.36.0 theorems across 7 modules (zero \texttt{sorry}, zero \texttt{native\_decide}, standard axioms only) are partitioned into two classes:
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt]
-  \item \textbf{Algebraic, codec and protocol invariants (38 theorems):} Boyar--Peralta S-box equivalence and bijectivity; ML-KEM/ML-DSA Montgomery and Barrett congruences, division-free \texttt{compress\_d} exactness ($d \in \{1, 5, 11\}$), \texttt{power2round} and \texttt{center\_q} soundness, Cooley--Tukey/Gentleman--Sande butterfly inversion; X25519 $4p$ bias, non-underflow and carry-wrap congruence; FrodoKEM branchless comparison, sampler range, tight decode margin ($-2048 \le e < 2048$), packing bijectivity; HQC-5 division-free Barrett reduction ($\forall x < 2^{24}$), $\alpha = \texttt{0x03}$ primitivity (order 255 in $\mathbb{F}_{2^8}$), exhaustive Fermat $a^{254}$ inversion across all 256 field elements, and exhaustive RM(1,7) $[128,8,64]$ codeword weight spectrum; SP~800-38D AES-GCM counter non-wrap ($\text{pt} \le 2^{36}-32$); idealized models of \texttt{ct\_eq}, FO implicit rejection, \texttt{APQW} v1/v2 CMT-4 binding, and FFI overlap completeness.
-  \item \textbf{Parameter, size and domain-separation checks (25 theorems):} Keccak LFSR round constants, prime/root-of-unity checks, Curve25519 $a_{24}$ and clamping, FrodoKEM CDF monotonicity and mass completeness, HQC-5 parameter/rejection-threshold/Suite~5--6 sizes, byte sizes for FrodoKEM/triple-hybrid/quad-hybrid/composite-signatures, and pairwise distinctness of all 27 domain strings.
+  \item \textbf{Algebraic, codec and protocol invariants (46 theorems):} Boyar--Peralta S-box equivalence and bijectivity; ML-KEM/ML-DSA Montgomery and Barrett congruences, division-free \texttt{compress\_d} exactness ($d \in \{1, 5, 11\}$), \texttt{power2round} and \texttt{center\_q} soundness, Cooley--Tukey/Gentleman--Sande butterfly inversion; X25519 $4p$ bias, non-underflow, clamping MSB and carry-wrap congruence; FrodoKEM branchless comparison, sampler range, tight decode margin ($-2048 \le e < 2048$), packing bijectivity; HQC-5 division-free Barrett reduction ($\forall x < 2^{24}$), $\alpha = \texttt{0x03}$ primitivity (order 255 in $\mathbb{F}_{2^8}$), exhaustive Fermat $a^{254}$ inversion across all 256 field elements, exhaustive RM(1,7) $[128,8,64]$ weight spectrum, and nibble-split \texttt{clmul4}/\texttt{clmul8} exactness across all 8-bit operands and all 15 output bits (justifying the WASM \texttt{i8x16\_swizzle} and NEON \texttt{vqtbl1q\_u8} kernels); SP~800-38D AES-GCM counter non-wrap ($\text{pt} \le 2^{36}-32$); idealized models of \texttt{ct\_eq}, FO implicit rejection, \texttt{APQW} v1/v2 CMT-4 non-equivocation, \texttt{APQS} STREAM nonce injectivity, composite hybrid signature binding, and FFI overlap completeness.
+  \item \textbf{Parameter, size and domain-separation checks (29 theorems):} Keccak LFSR round constants, prime/root-of-unity checks, Curve25519 $a_{24}$ and clamping, FrodoKEM CDF monotonicity and mass completeness, HQC-5 parameter/rejection-threshold/\texttt{LAST\_WORD\_MASK}/concatenated-code/Suite~5--6 sizes, Quad-Hybrid single-block KMAC256 bound ($133 \le 136$), \texttt{ct\_stack\_burn} 4\,KB frame bound, byte sizes for FrodoKEM/triple-hybrid/quad-hybrid/composite-signatures, and pairwise distinctness of all 27 domain strings.
 \end{itemize}
+In parallel, ProVerif~2.05~\cite{proverif} mechanically verifies 10 Dolev--Yao symbolic protocol queries across \texttt{proofs/protocol/}: Suite~5 Quad-Hybrid confidentiality even when an active adversary holds secret keys for \emph{any three of the four} families, full CMT-4 non-equivocation and honest-envelope non-malleability, \texttt{APQS} v1 chunk secrecy/ordering/finality, and composite hybrid signature unforgeability when either component is compromised.
 
 \begin{theorem}[FrodoKEM-1344 decode margin \& SP~800-38D GCTR non-wrap]
 (a) For every nibble $m \in \{0,\dots,15\}$ and integer error $-2048 \le e < 2048$,
@@ -215,8 +219,8 @@ $\bigl\lfloor((4096\,m + e) \bmod 2^{16} + 2048)/4096\bigr\rfloor \bmod 16 = m$,
 (b) For every $\mathsf{ptLen} \le 2^{36}-32$ and $\mathsf{aadLen} \le 2^{61}-1$, the GCTR block count $\lfloor(\mathsf{ptLen}+15)/16\rfloor \le 2^{32}-2$, so starting at counter~2 never wraps or collides with $J_0$ (counter~1), and bit-length shifts never overflow \texttt{u64}.
 \end{theorem}
 
-\paragraph{Kani (25 harnesses on real Rust).}
-Kani~0.68.0 (CBMC~6.11.0) verifies 25 bit-precise properties directly on the compiled Rust source: constant-time helpers, \texttt{ct\_barrier\_u16} and \texttt{Secret*} wrappers, ML-KEM \texttt{compress\_d} ($d \in \{1,5,11\}$), \texttt{barrett\_reduce}/\texttt{csubq\_to\_u16} and 12-bit \texttt{validate\_ek} decoding, ML-DSA \texttt{freeze}/\texttt{center\_q}, \texttt{decompose}, \texttt{power2round}, \texttt{use\_hint(make\_hint(z, r), r) == HighBits(r + z)} over all $r \in [0,q)$ and $|z| \le \gamma_2$, and \texttt{sample\_in\_ball\_ct\_byte} over all $b \in [0,255]$, $\mathrm{idx} \in [196,256]$ and 64-bit sign masks, X25519 limb subtraction, FrodoKEM \texttt{frodo\_sample} over all 65,536 inputs, encode/decode margin and pack/unpack, HQC-5 \texttt{barrett\_reduce} ($\forall x < 2^{24}$), \texttt{gf\_mul}/\texttt{gf\_inverse}, \texttt{rm\_encode\_byte} weight spectrum, and 6-stage \texttt{ct\_bit\_u64} barrel shifter, SP~800-38D GCM length bounds, \texttt{SpongeDrbg::reseed} rejecting all $< 32$-byte entropy inputs, \texttt{APQW} v2 rejecting v1 headers with full output wipe, and FFI pointer-range/overlap soundness.
+\paragraph{Kani (30 harnesses on real Rust).}
+Kani~0.68.0 (CBMC~6.11.0) verifies 30 bit-precise properties directly on the compiled Rust source: constant-time helpers, \texttt{ct\_barrier\_u16}, \texttt{ct\_stack\_burn} and \texttt{Secret*} wrappers, ML-KEM \texttt{compress\_d} ($d \in \{1,5,11\}$), \texttt{barrett\_reduce}/\texttt{csubq\_to\_u16} and 12-bit \texttt{validate\_ek} decoding, ML-DSA \texttt{freeze}/\texttt{center\_q}, \texttt{decompose}, \texttt{power2round}, \texttt{use\_hint(make\_hint(z, r), r) == HighBits(r + z)} over all $r \in [0,q)$ and $|z| \le \gamma_2$, and \texttt{sample\_in\_ball\_ct\_byte} over all $b \in [0,255]$, $\mathrm{idx} \in [196,256]$ and 64-bit sign masks, X25519 limb subtraction and scalar clamping, FrodoKEM \texttt{frodo\_sample} over all 65,536 inputs, encode/decode margin and pack/unpack, HQC-5 \texttt{barrett\_reduce} ($\forall x < 2^{24}$), \texttt{gf\_mul}/\texttt{gf\_inverse}, \texttt{rm\_encode\_byte} weight spectrum, 6-stage \texttt{ct\_bit\_u64} barrel shifter, \texttt{LAST\_WORD\_MASK} padding partition, and nibble-split \texttt{clmul8} exactness, SP~800-38D GCM length bounds, \texttt{SpongeDrbg::reseed} rejecting all $< 32$-byte entropy inputs, \texttt{APQW} v2 rejecting v1 headers and cross-suite headers with full output wipe, and FFI pointer-range/overlap soundness.
 
 \paragraph{Taint tracking and its ten declassifications.}
 Under Valgrind (\texttt{--features ctgrind}), secret inputs are marked undefined so any secret-dependent branch or memory index fails with a non-zero exit code. Ten explicit \texttt{declassify\_u8} sites exist in the entire crate (auditable via \texttt{grep -rn declassify\_u8 src/}): GCM tag verdict in \texttt{aes\_gcm.rs} and \texttt{simd.rs}; commitment tag verdict in \texttt{APQW} v1, \texttt{APQW} v2 and \texttt{APQS} v1 (\texttt{envelope.rs}); the X25519 all-zero check (\texttt{x25519.rs}); three sites in \texttt{mldsa87.rs} (\texttt{sample\_in\_ball\_ct} single-block completion, true w.p.\ $> 1 - 10^{-35}$; the public Fiat-Shamir accept/reject verdict per attempt; and hint bits of the already-accepted public signature in \texttt{pack\_hints}); and one site in \texttt{hqc256.rs} (\texttt{vect\_sample\_fixed\_weight1} keygen rejection-sampling acceptance, inherent to the NIST HQC spec).
@@ -224,14 +228,14 @@ Under Valgrind (\texttt{--features ctgrind}), secret inputs are marked undefined
 \paragraph{What these do not establish.}
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt]
   \item No machine-checked proof connects the complete Rust implementations to the FIPS, ISO, or NIST Round~4 specifications (unlike hax/Aeneas extraction in \texttt{libcrux}~\cite{libcrux}). Whole-algorithm correctness rests on the 486 official vectors and 73,003 differential fuzz cases.
-  \item The QROM combiner and CMT-4 reductions are analytical, not mechanized in EasyCrypt/CryptoVerif.
+  \item ProVerif~2.05 verifies the protocol models in the symbolic Dolev--Yao model; computational QROM combiner and CMT-4 reductions remain analytical, not mechanized in EasyCrypt/CryptoVerif.
   \item ML-DSA-87 keygen (\texttt{sample\_s\_poly} nibble rejection $< 15$, inherent to FIPS~204) is not taint-tracked. ML-DSA-87 signing \emph{is} taint-tracked with constant-time \texttt{sample\_in\_ball\_ct} and branch-free norm/hint checks.
-  \item Three of the eight self-audit pillars are consistency checks rather than derivations; native SIMD targets \texttt{x86\_64} and \texttt{wasm32} (\texttt{aarch64} uses scalar fallback).
+  \item Three of the eight self-audit pillars are consistency checks rather than derivations; SIMD covers \texttt{x86\_64}, \texttt{wasm32} (\texttt{simd128}), and \texttt{aarch64} NEON (ML-KEM reduce and HQC-5 \texttt{vqtbl1q\_u8} carryless multiply), while \texttt{aarch64} AES-GCM still uses the bitsliced scalar fallback.
   \item Nothing here mitigates power/EM side channels, fault injection beyond ML-DSA verify-after-sign, speculative execution, or timing changes introduced by a browser WASM JIT compiler.
 \end{itemize}
 
 \section{Cost and comparison with prior art}
-Table~\ref{tab:perf} reports complete measurements on one core of an Intel Core i9-10850K (3.60\,GHz), compiled with \texttt{rustc 1.97.1} and measured in WebAssembly under Node~v22.16.0 via \texttt{verify/bench\_wasm.mjs}. Every cell is populated. Notably, WASM SIMD128 accelerates FrodoKEM-1344 and Suite~3 by 30--35\% through auto-vectorized \texttt{u16} matrix-vector products, whereas portable WASM is faster on bitsliced scalar AES-256-GCM and ML-DSA signing due to lane-packing overhead in LLVM~22. \texttt{APQW} v2 CMT-4 adds negligible latency over v1. Table~\ref{tab:related} situates \texttt{pqc\_core} against established libraries and protocols.
+Table~\ref{tab:perf} reports complete measurements on one core of an Intel Core i9-10850K (3.60\,GHz), compiled with \texttt{rustc 1.97.1} and measured in WebAssembly under Node~v22.16.0 via \texttt{verify/bench\_wasm.mjs}. Every cell is populated. Notably, WASM SIMD128 accelerates HQC-5 by \textbf{3.1$\times$} via constant-time \texttt{i8x16\_swizzle} nibble-split carryless multiplication (cutting Suite~5 Quad-Hybrid \texttt{APQW} v2 open latency from 85.19\,ms to 32.78\,ms) and accelerates FrodoKEM-1344 and Suite~3 by 30--35\% through auto-vectorized \texttt{u16} matrix-vector products, whereas portable WASM remains faster on bitsliced scalar AES-256-GCM and ML-DSA signing due to lane-packing overhead in LLVM~22. \texttt{APQW} v2 CMT-4 adds negligible latency over v1. Table~\ref{tab:related} situates \texttt{pqc\_core} against established libraries and protocols.
 
 \begin{table}[t]
 \centering
@@ -243,16 +247,16 @@ Table~\ref{tab:perf} reports complete measurements on one core of an Intel Core 
 \toprule
 \textbf{Operation} & \textbf{Native x86\_64} & \textbf{WASM Portable} & \textbf{WASM SIMD128} \\
 \midrule
-Module binary size (0 host imports) & --- & 283.9\,KB & 323.0\,KB \\
-ML-KEM-1024 KG / Enc / Dec & 0.050 / 0.059 / 0.074\,ms & 0.067 / 0.079 / 0.099\,ms & 0.059 / 0.067 / 0.085\,ms \\
-FrodoKEM-1344 KG / Enc / Dec & 8.00 / 8.04 / 8.02\,ms & 15.02 / 15.78 / 15.76\,ms & 9.87 / 10.27 / 10.23\,ms \\
-HQC-5 KG / Enc / Dec & 0.40 / 0.75 / 1.48\,ms & 17.12 / 34.12 / 68.36\,ms & 17.06 / 34.13 / 68.05\,ms \\
-Suite 3 \texttt{APQW} v2 (CMT-4) Seal / Open & 9.23 / 9.14\,ms & 16.64 / 16.38\,ms & 11.05 / 10.84\,ms \\
-Suite 5 \texttt{APQW} v2 (Quad) Seal / Open & 9.79 / 10.22\,ms & 51.44 / 86.37\,ms & 48.33 / 79.31\,ms \\
-X25519 ScalarMult & 0.054\,ms & 0.270\,ms & 0.272\,ms \\
-ML-DSA-87 KG / Sign (CT) / Ver & 0.181 / 0.342 / 0.188\,ms & 0.218 / 1.499 / 0.229\,ms & 0.227 / 1.627 / 0.244\,ms \\
-Composite Sig KG / Sign / Ver & 102.5 / 1236.4 / 1.91\,ms & 119.3 / 1442.7 / 2.26\,ms & 119.7 / 1459.3 / 2.27\,ms \\
-AES-256-GCM (64\,KB) & 1,648.5\,MB/s & 5.9\,MB/s & 4.7\,MB/s \\
+Module binary size (0 host imports) & --- & 284.0\,KB & 324.8\,KB \\
+ML-KEM-1024 KG / Enc / Dec & 0.049 / 0.058 / 0.072\,ms & 0.067 / 0.079 / 0.099\,ms & 0.059 / 0.068 / 0.086\,ms \\
+FrodoKEM-1344 KG / Enc / Dec & 8.44 / 8.64 / 8.59\,ms & 14.97 / 15.72 / 15.72\,ms & 9.92 / 10.17 / 10.14\,ms \\
+HQC-5 KG / Enc / Dec & 0.40 / 0.76 / 1.43\,ms & 17.16 / 34.28 / 68.66\,ms & 5.47 / 10.83 / 21.83\,ms \\
+Suite 3 \texttt{APQW} v2 (CMT-4) Seal / Open & 8.50 / 8.39\,ms & 16.69 / 16.48\,ms & 11.16 / 10.82\,ms \\
+Suite 5 \texttt{APQW} v2 (Quad) Seal / Open & 9.34 / 10.01\,ms & 51.01 / 85.19\,ms & 22.10 / 32.78\,ms \\
+X25519 ScalarMult & 0.057\,ms & 0.271\,ms & 0.272\,ms \\
+ML-DSA-87 KG / Sign (CT) / Ver & 0.176 / 0.335 / 0.181\,ms & 0.218 / 1.497 / 0.228\,ms & 0.230 / 1.634 / 0.247\,ms \\
+Composite Sig KG / Sign / Ver & 100.1 / 1286.5 / 1.88\,ms & 119.5 / 1456.4 / 2.23\,ms & 120.2 / 1453.0 / 2.25\,ms \\
+AES-256-GCM (64\,KB) & 1,534.3\,MB/s & 5.9\,MB/s & 4.6\,MB/s \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -266,7 +270,7 @@ AES-256-GCM (64\,KB) & 1,648.5\,MB/s & 5.9\,MB/s & 4.7\,MB/s \\
 \toprule
 \textbf{System} & \textbf{Deps / WASM} & \textbf{KEM Diversity} & \textbf{Verification Model} & \textbf{Envelope / Binding} \\
 \midrule
-\texttt{pqc\_core} v1.3.0 & 0 crates; 284\,KB, 0 imports & X25519 + ML-KEM + FrodoKEM + HQC-5 & 63 Lean + 25 Kani + Miri + ctgrind + 73k fuzz & \texttt{APQW} v2 CMT-4 + \texttt{APQS} + hybrid sigs \\
+\texttt{pqc\_core} v1.4.0 & 0 crates; 284\,KB, 0 imports & X25519 + ML-KEM + FrodoKEM + HQC-5 & 75 Lean + 10 ProVerif + 30 Kani + Miri + ctgrind + CT asm + mutation + 73k fuzz & \texttt{APQW} v2 CMT-4 + \texttt{APQS} + hybrid sigs \\
 \texttt{libcrux}~\cite{libcrux} & Rust/C; hax pipeline & ML-KEM (X25519 hybrid) & Full hax$\to$F* code-level proof (stronger) & Primitives (no vault) \\
 \texttt{liboqs} & C + OpenSSL / CMake & Broad (incl.\ HQC, McEliece) & KATs + CI; no formal proofs & Primitives only \\
 \texttt{X-Wing}~\cite{xwing2024} & Spec (CFRG) & X25519 + ML-KEM-768 & QROM security proof & KEM combiner only \\
@@ -287,7 +291,7 @@ AES-256-GCM (64\,KB) & 1,648.5\,MB/s & 5.9\,MB/s & 4.7\,MB/s \\
 \end{enumerate}
 
 \section{Reproducing this report}
-Every number above is reproduced from commands in the repository: \texttt{cargo test --release --lib --no-default-features --locked} and \texttt{cargo test --release --lib --locked}; \texttt{node ratchet-checks.mjs} and \texttt{PQC\_WASM\_SIMD128=1 node ratchet-checks.mjs}; \texttt{node verify/bench\_wasm.mjs}; \texttt{lean VerifyAll.lean} (63 theorems); \texttt{cargo kani --output-format=terse} (25 harnesses); \texttt{cargo +nightly miri test} (19 tests); Valgrind \texttt{ctgrind\_bench} and \texttt{python3 verify/diff\_fuzz.py} (73,003 cases).
+Every number above is reproduced from commands in the repository: \texttt{cargo test --release --lib --no-default-features --locked} and \texttt{cargo test --release --lib --locked} (39 tests incl.\ 10 red-team PoCs); \texttt{node ratchet-checks.mjs} and \texttt{PQC\_WASM\_SIMD128=1 node ratchet-checks.mjs}; \texttt{node verify/bench\_wasm.mjs}; \texttt{lean VerifyAll.lean} (75 theorems); \texttt{bash proofs/protocol/run\_proverif.sh} (10 ProVerif~2.05 queries); \texttt{cargo kani --output-format=terse} (30 harnesses); \texttt{cargo +nightly miri test} (20 tests); \texttt{python3 verify/binary\_ct\_audit.py}; \texttt{python3 verify/mutation\_audit.py} (10/10 mutants killed); Valgrind \texttt{ctgrind\_bench} and \texttt{python3 verify/diff\_fuzz.py} (73,003 cases).
 
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt]\raggedright
   \item \textbf{Repository (MIT):} \url{https://github.com/agnt-gg/zero-dep-pqc-wasm}
@@ -320,6 +324,7 @@ Every number above is reproduced from commands in the repository: \texttt{cargo 
 \bibitem{rfc7748} A.~Langley, M.~Hamburg, and S.~Turner, ``Elliptic Curves for Security,'' \textit{IETF RFC~7748}, 2016.
 \bibitem{bp2010} J.~Boyar and R.~Peralta, ``A New Combinational Logic Minimization Technique with Applications to Cryptology,'' \textit{SEA 2010}, LNCS~6049, 2010.
 \bibitem{lean4} L.~de Moura and S.~Ullrich, ``The Lean~4 Theorem Prover and Programming Language,'' \textit{CADE-28}, LNCS~12699, 2021.
+\bibitem{proverif} B.~Blanchet, ``Modeling and Verifying Security Protocols with the Applied Pi Calculus and ProVerif,'' \textit{Foundations and Trends in Privacy and Security} 1(1--2), 2016; ProVerif~2.05.
 \end{thebibliography}
 
 \end{document}

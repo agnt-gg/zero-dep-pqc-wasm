@@ -1,4 +1,4 @@
-# Security Policy: `pqc_core` v1.3.0
+# Security Policy: `pqc_core` v1.4.0
 
 ## Audit status
 
@@ -42,12 +42,15 @@ Suites 5 and 6 add code-based post-quantum key establishment (**NIST Round 4 HQC
 - Compromise of the host's entropy source.
 - Loss or theft of a recipient's secret key, and the absence of forward secrecy that follows from the design.
 
-## Verification summary (v1.3.0)
+## Verification summary (v1.4.0)
 
-- 63 kernel-checked Lean 4.36.0 theorems across 6 modules (0 `sorry`, 0 `native_decide`, standard axioms only; trivial `by simp` tautologies pruned)
-- 25 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source (incl. `sample_in_ball_ct_byte` and 4 HQC-5 harnesses)
-- Miri on 19 unit tests, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, HQC-5 codecs/arithmetic, and 46 KB Suite 3--6 FFI slots
+- 75 kernel-checked Lean 4.36.0 theorems across 7 modules (0 `sorry`, 0 `native_decide`, standard axioms only)
+- 10 mechanized ProVerif 2.05 symbolic protocol queries (`10/10` TRUE across `APQW` v2 Quad-Hybrid 3-of-4 compromise + CMT-4, `APQS` v1 streaming, and composite hybrid signatures)
+- 30 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source (incl. `sample_in_ball_ct_byte`, nibble-split `clmul8`, HQC-5 `LAST_WORD_MASK`, `APQW` v2 cross-suite rejection/wipe, and `ct_stack_burn`)
+- Miri on 20 unit & red-team tests, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, HQC-5 codecs/arithmetic, 46 KB Suite 3--6 FFI slots, and `redteam_10_hostile_ffi_caller_torture`
 - Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD (`PCLMULQDQ` + AES-NI + AVX2) and scalar builds (including ML-DSA-87 signing, HQC-5 KEM, and Suite 2/3/5 `APQW` v1 & v2 open)
+- Post-LLVM binary constant-time disassembly audit (`verify/binary_ct_audit.py`: `0` division and `0` floating-point opcodes across `210` SIMD / `198` scalar secret-handling functions)
+- 10-guard cryptographic security mutation audit (`verify/mutation_audit.py`: `10/10` = `100.0%` kill rate) plus 10 historical exploit PoC regression tests (`src/redteam_pocs.rs`, `39/39` Rust tests)
 - Paired timing tests with hardware cycle counters and in WebAssembly (portable & SIMD128), including HQC-5 valid-vs-reject decapsulation
 - 486 / 486 official test vectors (NIST ACVP, Wycheproof, all 100 FrodoKEM-1344 and all 100 NIST Round 4 HQC-5 v5.1.0 reference vectors)
 - 73,003 differential and adversarial fuzz cases against OpenSSL and between SIMD/scalar build profiles across Suites 1--6

@@ -167,8 +167,14 @@ fn ntt(r: &mut [i16; N]) {
     #[cfg(all(feature = "simd", target_arch = "wasm32", target_feature = "simd128"))]
     {
         crate::simd::wasm_simd::mlkem_poly_reduce_simd128(r);
+        return;
     }
-    #[cfg(not(all(feature = "simd", target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(feature = "simd", target_arch = "aarch64", not(miri), not(kani)))]
+    {
+        crate::simd::aarch64::mlkem_poly_reduce_neon(r);
+        return;
+    }
+    #[allow(unreachable_code)]
     {
         let mut i = 0;
         while i < N {

@@ -4,10 +4,11 @@ import PqcCore.Encryption
 import PqcCore.Hardening
 import PqcCore.Frodo
 import PqcCore.Hqc
+import PqcCore.Fortress
 
 /-!
   VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
-  Audits all 63 kernel-checked theorems across 6 proof modules.
+  Audits all 75 kernel-checked theorems across 7 proof modules.
   Every theorem depends strictly on standard Lean axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
   ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
@@ -87,3 +88,17 @@ import PqcCore.Hqc
 #print axioms PqcCore.Hqc.hqc_gf_inverse_exact
 #print axioms PqcCore.Hqc.hqc_rm_code_distance
 #print axioms PqcCore.Hqc.all_six_suite_kdf_domains_pairwise_distinct
+
+-- Fortress v2.0 (Nibble-split CLMUL, HQC mask/code, Quad KMAC block, CMT-4, Hybrid Sig, STREAM, X25519, Stack Burn — 12 theorems)
+#print axioms PqcCore.Fortress.clmul4_nibble_degree_bound
+#print axioms PqcCore.Fortress.clmul4_register_lut_exact
+#print axioms PqcCore.Fortress.clmul8_nibble_split_exact
+#print axioms PqcCore.Fortress.hqc_last_word_mask_partition
+#print axioms PqcCore.Fortress.hqc_concatenated_code_bounds
+#print axioms PqcCore.Fortress.kmac256_quad_hybrid_single_block
+#print axioms PqcCore.Fortress.apqw_v2_cmt4_non_equivocation
+#print axioms PqcCore.Fortress.hybrid_sig_pk_and_context_binding
+#print axioms PqcCore.Fortress.hybrid_sig_requires_both_components
+#print axioms PqcCore.Fortress.apqs_stream_nonce_injective
+#print axioms PqcCore.Fortress.x25519_clamp_high_byte_fixed_msb
+#print axioms PqcCore.Fortress.ct_stack_burn_frame_bytes

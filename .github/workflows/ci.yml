@@ -50,7 +50,10 @@ jobs:
             --skip test_ffi_slots_hold_suite_3_and_4_keys \
             --skip test_hybrid_sig_roundtrip_and_stripping_resistance \
             --skip test_hqc256_official_nist_kat_count0_and_fo_reject \
-            --skip test_vault_suites_5_and_6_quad_and_pure_hqc
+            --skip test_vault_suites_5_and_6_quad_and_pure_hqc \
+            --skip redteam_01 --skip redteam_02 --skip redteam_03 \
+            --skip redteam_04 --skip redteam_05 --skip redteam_06 \
+            --skip redteam_07 --skip redteam_08 --skip redteam_09
       - name: Install & run Kani CBMC symbolic proofs
         run: |
           cargo install --locked kani-verifier
@@ -72,6 +75,10 @@ jobs:
           CARGO_TARGET_DIR=target-scalar cargo build --release --lib --no-default-features --features ffi --locked
           CARGO_TARGET_DIR=target-simd-ct cargo build --release --lib --features ctgrind --locked
           CARGO_TARGET_DIR=target-scalar-ct cargo build --release --lib --no-default-features --features ffi,ctgrind --locked
+      - name: Post-LLVM binary constant-time disassembly audit (SIMD & scalar)
+        run: |
+          python3 verify/binary_ct_audit.py target-simd/release/libpqc_core.a
+          python3 verify/binary_ct_audit.py target-scalar/release/libpqc_core.a
       - name: Run Valgrind ctgrind & native RDTSCP dudect
         run: |
           gcc -O2 -DUSE_VALGRIND verify/ctgrind_bench.c target-simd-ct/release/libpqc_core.a -Wl,--defsym,rust_eh_personality=0 -lm -o ctgrind-simd
@@ -94,7 +101,7 @@ jobs:
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Compile and axiom-audit all 63 Lean 4 theorems
+      - name: Compile and axiom-audit all 75 Lean 4 theorems
         working-directory: proofs
         run: |
           lean -o PqcCore/Rigidity.olean PqcCore/Rigidity.lean
@@ -103,7 +110,25 @@ jobs:
           lean -o PqcCore/Hardening.olean PqcCore/Hardening.lean
           lean -o PqcCore/Frodo.olean PqcCore/Frodo.lean
           lean -o PqcCore/Hqc.olean PqcCore/Hqc.lean
+          lean -o PqcCore/Fortress.olean PqcCore/Fortress.lean
           OUT=$(LEAN_PATH=. lean VerifyAll.lean)
           echo "$OUT"
           if echo "$OUT" | grep -qE "sorryAx|ofReduceBool"; then exit 1; fi
-          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 63
+          test "$(echo "$OUT" | grep -c "depends on axioms\|does not depend on any axioms")" -eq 75
+
+  proverif-and-mutation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Build ProVerif 2.05 and verify all 10 protocol queries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml-nox
+          curl -fsSL https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o /tmp/pv.tar.gz
+          tar -xzf /tmp/pv.tar.gz -C /tmp
+          (cd /tmp/proverif2.05 && ./build -nointeract)
+          sudo cp /tmp/proverif2.05/proverif /usr/local/bin/proverif
+          bash proofs/protocol/run_proverif.sh
+      - name: Run 10-guard cryptographic security mutation audit
+        run: python3 verify/mutation_audit.py

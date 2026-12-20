@@ -5,7 +5,10 @@
 //!   - PCLMULQDQ: constant-time GF(2)[X] carryless schoolbook base case for HQC-5 Karatsuba
 //!   - AVX2: 16-lane `i16` ML-KEM-1024 NTT / Barrett / poly ops, and
 //!           8-lane `i32` ML-DSA-87 Montgomery pointwise / NTT / freeze ops
-//! - `wasm32` (`+simd128`): 8-lane `i16x8` ML-KEM and 4-lane `i32x4` ML-DSA ops
+//! - `wasm32` (`+simd128`): 8-lane `i16x8` ML-KEM, 4-lane `i32x4` ML-DSA, and
+//!   constant-time register-only `i8x16.swizzle` nibble-split GF(2)[X] CLMUL for HQC-5
+//! - `aarch64`: baseline NEON (`vqtbl1q_u8` CLMUL, `i16x8` ML-KEM Barrett reduce) and
+//!   ARMv8 Crypto Extensions (`vmull_p64` PMULL for HQC-5 when `target_feature = "aes"`)
 //!
 //! Every SIMD kernel is differentially tested bit-for-bit against the pure scalar
 //! reference implementation. Build with `--no-default-features` to force scalar-only.
@@ -683,5 +686,316 @@ pub mod wasm_simd {
             }
             i += 8;
         }
+    }
+
+    /// Constant-time register-only 4-bit GF(2) multiplication table for a secret nibble `x` (0..15).
+    /// Entry `k` (0..15) equals `clmul4(x, k) <= 0x7F` (degree <= 6). Zero memory indexing.
+    #[inline(always)]
+    fn build_clmul4_lut(x: u8) -> v128 {
+        let m0 = u8x16(
+            0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+            0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+        );
+        let m1 = u8x16(
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
+        );
+        let m2 = u8x16(
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+        );
+        let m3 = u8x16(
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        );
+        let v0 = v128_and(u8x16_splat(x), m0);
+        let v1 = v128_and(u8x16_splat(x << 1), m1);
+        let v2 = v128_and(u8x16_splat(x << 2), m2);
+        let v3 = v128_and(u8x16_splat(x << 3), m3);
+        v128_xor(v128_xor(v0, v1), v128_xor(v2, v3))
+    }
+
+    /// Constant-time WASM SIMD128 `i8x16.swizzle` nibble-split GF(2)[X] schoolbook
+    /// carryless multiplication for HQC-5 Karatsuba leaves (`n <= 16` u64 words).
+    /// Zero secret-dependent branches, zero secret memory indices, zero div/float opcodes.
+    #[inline]
+    pub fn hqc_schoolbook_mul_simd128(r: &mut [u64], a: &[u64], b: &[u64]) -> bool {
+        let n = a.len();
+        if n == 0 || n != b.len() || n > 16 || r.len() < 2 * n {
+            return false;
+        }
+        let n_bytes = n * 8;
+        let chunks = (n_bytes + 15) >> 4;
+        let mut b_bytes = [0u8; 128];
+        let mut i = 0;
+        while i < n {
+            let le = b[i].to_le_bytes();
+            let o = i * 8;
+            b_bytes[o] = le[0];
+            b_bytes[o + 1] = le[1];
+            b_bytes[o + 2] = le[2];
+            b_bytes[o + 3] = le[3];
+            b_bytes[o + 4] = le[4];
+            b_bytes[o + 5] = le[5];
+            b_bytes[o + 6] = le[6];
+            b_bytes[o + 7] = le[7];
+            i += 1;
+        }
+
+        let mask_0f = u8x16_splat(0x0F);
+        let mut b_lo = [u8x16_splat(0); 8];
+        let mut b_hi = [u8x16_splat(0); 8];
+        let mut c = 0;
+        while c < chunks {
+            let vb = unsafe { v128_load(b_bytes.as_ptr().add(c * 16) as *const v128) };
+            b_lo[c] = v128_and(vb, mask_0f);
+            b_hi[c] = v128_and(u16x8_shr(vb, 4), mask_0f);
+            c += 1;
+        }
+
+        let mut acc0 = [0u8; 272];
+        let mut acc4 = [0u8; 272];
+
+        let mut wi = 0;
+        while wi < n {
+            let aw = a[wi];
+            let mut bi = 0;
+            while bi < 8 {
+                let m = wi * 8 + bi;
+                let ab = ((aw >> (bi * 8)) & 0xFF) as u8;
+                let lut_lo = build_clmul4_lut(ab & 0x0F);
+                let lut_hi = build_clmul4_lut(ab >> 4);
+
+                let mut c = 0;
+                while c < chunks {
+                    let off = m + c * 16;
+                    let bl = b_lo[c];
+                    let bh = b_hi[c];
+                    let p0 = i8x16_swizzle(lut_lo, bl);
+                    let p1 = v128_xor(i8x16_swizzle(lut_lo, bh), i8x16_swizzle(lut_hi, bl));
+                    let p2 = i8x16_swizzle(lut_hi, bh);
+                    unsafe {
+                        let p_a0 = acc0.as_mut_ptr().add(off) as *mut v128;
+                        v128_store(p_a0, v128_xor(v128_load(p_a0 as *const v128), p0));
+                        let p_a0_1 = acc0.as_mut_ptr().add(off + 1) as *mut v128;
+                        v128_store(p_a0_1, v128_xor(v128_load(p_a0_1 as *const v128), p2));
+                        let p_a4 = acc4.as_mut_ptr().add(off) as *mut v128;
+                        v128_store(p_a4, v128_xor(v128_load(p_a4 as *const v128), p1));
+                    }
+                    c += 1;
+                }
+                bi += 1;
+            }
+            wi += 1;
+        }
+
+        let mut prev_hi: u8 = 0;
+        let mut w = 0;
+        while w < 2 * n {
+            let o = w * 8;
+            let mut bytes = [0u8; 8];
+            let mut k = 0;
+            while k < 8 {
+                let a4 = acc4[o + k];
+                bytes[k] = acc0[o + k] ^ (a4 << 4) ^ prev_hi;
+                prev_hi = a4 >> 4;
+                k += 1;
+            }
+            r[w] = u64::from_le_bytes(bytes);
+            w += 1;
+        }
+
+        crate::ct::ct_zeroize(&mut b_bytes);
+        crate::ct::ct_zeroize(&mut acc0);
+        crate::ct::ct_zeroize(&mut acc4);
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AArch64 NEON + ARMv8 Crypto (PMULL) Acceleration Profile
+// ---------------------------------------------------------------------------
+
+#[cfg(all(feature = "simd", target_arch = "aarch64", not(miri), not(kani)))]
+pub mod aarch64 {
+    use core::arch::aarch64::*;
+
+    /// Baseline AArch64 NEON 8-lane `i16` Barrett reduction for ML-KEM-1024 (`q = 3329`).
+    #[inline]
+    pub fn mlkem_poly_reduce_neon(a: &mut [i16; 256]) {
+        unsafe {
+            let vq = vdupq_n_s16(3329);
+            let vv = vdupq_n_s32(20159);
+            let vrnd = vdupq_n_s32(1 << 25);
+            let mut i = 0;
+            while i < 256 {
+                let x = vld1q_s16(a.as_ptr().add(i));
+                let lo = vmovl_s16(vget_low_s16(x));
+                let hi = vmovl_s16(vget_high_s16(x));
+                let t_lo = vshrq_n_s32(vaddq_s32(vmulq_s32(lo, vv), vrnd), 26);
+                let t_hi = vshrq_n_s32(vaddq_s32(vmulq_s32(hi, vv), vrnd), 26);
+                let t = vcombine_s16(vmovn_s32(t_lo), vmovn_s32(t_hi));
+                let res = vmlsq_s16(x, t, vq);
+                vst1q_s16(a.as_mut_ptr().add(i), res);
+                i += 8;
+            }
+        }
+    }
+
+    /// Hardware ARMv8 `PMULL` (`vmull_p64`) carryless schoolbook multiply for HQC-5
+    /// when compiled with ARMv8 Crypto (`+aes`).
+    #[cfg(target_feature = "aes")]
+    #[inline]
+    pub fn hqc_schoolbook_mul_if_supported(r: &mut [u64], a: &[u64], b: &[u64]) -> bool {
+        let n = a.len();
+        if n == 0 || n != b.len() || r.len() < 2 * n {
+            return false;
+        }
+        let mut i = 0;
+        while i < 2 * n {
+            r[i] = 0;
+            i += 1;
+        }
+        unsafe {
+            let mut i = 0;
+            while i < n {
+                let ai = a[i];
+                let mut j = 0;
+                while j < n {
+                    let prod: u128 = vmull_p64(ai, b[j]);
+                    r[i + j] ^= prod as u64;
+                    r[i + j + 1] ^= (prod >> 64) as u64;
+                    j += 1;
+                }
+                i += 1;
+            }
+        }
+        true
+    }
+
+    /// Baseline AArch64 NEON `vqtbl1q_u8` register-only constant-time nibble-split
+    /// GF(2)[X] carryless schoolbook multiply for HQC-5 (works on EVERY AArch64 CPU).
+    #[cfg(not(target_feature = "aes"))]
+    #[inline]
+    pub fn hqc_schoolbook_mul_if_supported(r: &mut [u64], a: &[u64], b: &[u64]) -> bool {
+        let n = a.len();
+        if n == 0 || n != b.len() || n > 16 || r.len() < 2 * n {
+            return false;
+        }
+        let n_bytes = n * 8;
+        let chunks = (n_bytes + 15) >> 4;
+        let mut b_bytes = [0u8; 128];
+        let mut i = 0;
+        while i < n {
+            let le = b[i].to_le_bytes();
+            let o = i * 8;
+            b_bytes[o] = le[0];
+            b_bytes[o + 1] = le[1];
+            b_bytes[o + 2] = le[2];
+            b_bytes[o + 3] = le[3];
+            b_bytes[o + 4] = le[4];
+            b_bytes[o + 5] = le[5];
+            b_bytes[o + 6] = le[6];
+            b_bytes[o + 7] = le[7];
+            i += 1;
+        }
+
+        const M0: [u8; 16] = [
+            0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+            0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+        ];
+        const M1: [u8; 16] = [
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
+        ];
+        const M2: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+            0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+        const M3: [u8; 16] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+
+        let mut acc0 = [0u8; 272];
+        let mut acc4 = [0u8; 272];
+
+        unsafe {
+            let m0 = vld1q_u8(M0.as_ptr());
+            let m1 = vld1q_u8(M1.as_ptr());
+            let m2 = vld1q_u8(M2.as_ptr());
+            let m3 = vld1q_u8(M3.as_ptr());
+            let mask_0f = vdupq_n_u8(0x0F);
+
+            let mut b_lo = [vdupq_n_u8(0); 8];
+            let mut b_hi = [vdupq_n_u8(0); 8];
+            let mut c = 0;
+            while c < chunks {
+                let vb = vld1q_u8(b_bytes.as_ptr().add(c * 16));
+                b_lo[c] = vandq_u8(vb, mask_0f);
+                b_hi[c] = vshrq_n_u8(vb, 4);
+                c += 1;
+            }
+
+            let mut wi = 0;
+            while wi < n {
+                let aw = a[wi];
+                let mut bi = 0;
+                while bi < 8 {
+                    let m = wi * 8 + bi;
+                    let ab = ((aw >> (bi * 8)) & 0xFF) as u8;
+                    let lo = ab & 0x0F;
+                    let hi = ab >> 4;
+                    let lut_lo = veorq_u8(
+                        veorq_u8(vandq_u8(vdupq_n_u8(lo), m0), vandq_u8(vdupq_n_u8(lo << 1), m1)),
+                        veorq_u8(vandq_u8(vdupq_n_u8(lo << 2), m2), vandq_u8(vdupq_n_u8(lo << 3), m3)),
+                    );
+                    let lut_hi = veorq_u8(
+                        veorq_u8(vandq_u8(vdupq_n_u8(hi), m0), vandq_u8(vdupq_n_u8(hi << 1), m1)),
+                        veorq_u8(vandq_u8(vdupq_n_u8(hi << 2), m2), vandq_u8(vdupq_n_u8(hi << 3), m3)),
+                    );
+
+                    let mut c = 0;
+                    while c < chunks {
+                        let off = m + c * 16;
+                        let bl = b_lo[c];
+                        let bh = b_hi[c];
+                        let p0 = vqtbl1q_u8(lut_lo, bl);
+                        let p1 = veorq_u8(vqtbl1q_u8(lut_lo, bh), vqtbl1q_u8(lut_hi, bl));
+                        let p2 = vqtbl1q_u8(lut_hi, bh);
+                        let p_a0 = acc0.as_mut_ptr().add(off);
+                        vst1q_u8(p_a0, veorq_u8(vld1q_u8(p_a0), p0));
+                        let p_a0_1 = acc0.as_mut_ptr().add(off + 1);
+                        vst1q_u8(p_a0_1, veorq_u8(vld1q_u8(p_a0_1), p2));
+                        let p_a4 = acc4.as_mut_ptr().add(off);
+                        vst1q_u8(p_a4, veorq_u8(vld1q_u8(p_a4), p1));
+                        c += 1;
+                    }
+                    bi += 1;
+                }
+                wi += 1;
+            }
+        }
+
+        let mut prev_hi: u8 = 0;
+        let mut w = 0;
+        while w < 2 * n {
+            let o = w * 8;
+            let mut bytes = [0u8; 8];
+            let mut k = 0;
+            while k < 8 {
+                let a4 = acc4[o + k];
+                bytes[k] = acc0[o + k] ^ (a4 << 4) ^ prev_hi;
+                prev_hi = a4 >> 4;
+                k += 1;
+            }
+            r[w] = u64::from_le_bytes(bytes);
+            w += 1;
+        }
+
+        crate::ct::ct_zeroize(&mut b_bytes);
+        crate::ct::ct_zeroize(&mut acc0);
+        crate::ct::ct_zeroize(&mut acc4);
+        true
     }
 }

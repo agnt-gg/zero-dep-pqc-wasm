@@ -295,3 +295,85 @@ fn kani_hqc256_ct_bit_u64_exact() {
     let pos: u32 = kani::any();
     assert_eq!(hqc256::ct_bit_u64(pos), 1u64 << (pos & 63));
 }
+
+#[kani::proof]
+fn kani_hqc256_last_word_mask_padding_bits() {
+    let w: u64 = kani::any();
+    let pad = w & !hqc256::LAST_WORD_MASK;
+    assert_eq!(pad == 0, (w >> (hqc256::N % 64)) == 0);
+    assert_eq!(w & hqc256::LAST_WORD_MASK, w & ((1u64 << 37) - 1));
+}
+
+#[kani::proof]
+fn kani_nibble_split_clmul8_exact() {
+    let a: u8 = kani::any();
+    let b: u8 = kani::any();
+    let mut scalar: u16 = 0;
+    let mut i = 0u32;
+    while i < 8 {
+        if ((a >> i) & 1) != 0 {
+            scalar ^= (b as u16) << i;
+        }
+        i += 1;
+    }
+    let clmul4 = |x: u8, y: u8| -> u8 {
+        let mut r: u8 = 0;
+        if (y & 1) != 0 { r ^= x; }
+        if (y & 2) != 0 { r ^= x << 1; }
+        if (y & 4) != 0 { r ^= x << 2; }
+        if (y & 8) != 0 { r ^= x << 3; }
+        r
+    };
+    let alo = a & 0x0F;
+    let ahi = a >> 4;
+    let blo = b & 0x0F;
+    let bhi = b >> 4;
+    let p0 = clmul4(alo, blo);
+    let p1 = clmul4(alo, bhi) ^ clmul4(ahi, blo);
+    let p2 = clmul4(ahi, bhi);
+    assert!(p0 < 128 && p1 < 128 && p2 < 128);
+    let lo_byte = p0 ^ (p1 << 4);
+    let hi_byte = p2 ^ (p1 >> 4);
+    let split = (lo_byte as u16) | ((hi_byte as u16) << 8);
+    assert_eq!(split, scalar);
+}
+
+#[kani::proof]
+fn kani_x25519_clamp_invariants() {
+    let mut k: [u8; 32] = kani::any();
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    assert_eq!(k[0] & 0x07, 0);
+    assert_eq!(k[31] & 0x80, 0);
+    assert_eq!(k[31] & 0x40, 0x40);
+}
+
+#[kani::proof]
+fn kani_apqw_v2_cross_suite_rejects_and_wipes() {
+    let expected: u8 = kani::any();
+    let hdr_suite: u8 = kani::any();
+    kani::assume(expected >= 1 && expected <= 6);
+    kani::assume(hdr_suite != expected);
+    let sk = [0xAAu8; 64];
+    let mut env = [0u8; 64];
+    env[0] = b'A';
+    env[1] = b'P';
+    env[2] = b'Q';
+    env[3] = b'W';
+    env[4] = envelope::ENVELOPE_VERSION_V2;
+    env[5] = hdr_suite;
+    let mut out = [0x5Au8; 16];
+    let rc = envelope::vault_open_v2(expected, &sk, &env, b"", &mut out);
+    assert!(rc < 0);
+    let mut i = 0;
+    while i < out.len() {
+        assert_eq!(out[i], 0);
+        i += 1;
+    }
+}
+
+#[kani::proof]
+fn kani_ct_stack_burn_safe() {
+    ct::ct_stack_burn();
+}

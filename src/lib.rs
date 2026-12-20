@@ -48,5 +48,8 @@ pub use ffi::*;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod redteam_pocs;
+
 #[cfg(kani)]
 mod kani_proofs;

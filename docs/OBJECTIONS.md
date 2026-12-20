@@ -70,7 +70,7 @@ KMAC256(key    = ss_mlkem || ss_frodo || ss_x25519,
 
 The secrets have fixed lengths, so the concatenation is unambiguous. Even for Suite 5 (Quad-Hybrid, 128 bytes of concatenated KEM secrets), KMAC256's key block (`left_encode(136) || left_encode(1024) || K` = 133 B) still fits strictly inside one 136-byte SHAKE256 rate block. Binding every ciphertext and every public key into the derivation means an attacker cannot substitute one component's ciphertext or key and still arrive at the same envelope key. Each suite and each format uses a different customization string; a Lean theorem checks that all 27 domain strings in use are pairwise distinct.
 
-The security argument is the standard one for concatenation combiners: if KMAC256 behaves as a random oracle, the output is unpredictable provided at least one input secret is. That argument is not machine-checked here. We state it as an assumption.
+The security argument is the standard one for concatenation combiners: if KMAC256 behaves as a random oracle, the output is unpredictable provided at least one input secret is. As of v1.4.0, ProVerif 2.05 mechanically verifies the symbolic Dolev-Yao model (`proofs/protocol/apqw_v2_quad_hybrid.pv`: secrecy survives breaking any 3 of 4 families, CMT-4 non-equivocation, and honest-envelope non-malleability); the computational QROM reduction itself is not mechanized in EasyCrypt/CryptoVerif and is stated as an assumption.
 
 ### "Encapsulation takes 64 random bytes and feeds three KEMs. Is that enough?"
 
@@ -104,10 +104,11 @@ Curve25519's parameters are the smallest ones that satisfy published criteria, s
 
 Agreed, and the documentation no longer uses that phrase for the library as a whole. What exists:
 
-- **Lean** proves mathematical facts the code depends on: that parameters are what they are claimed to be, that reductions are congruent, that compression is exact, that the FrodoKEM sampler stays in range and its decoder tolerates exactly the stated noise.
-- **Kani** proves properties of the real Rust functions over every possible input, at the bit level.
+- **Lean** proves mathematical facts the code depends on (75 theorems across 7 modules): that parameters are what they are claimed to be, that reductions are congruent, that compression is exact, that the FrodoKEM sampler stays in range and its decoder tolerates exactly the stated noise, and that nibble-split `clmul8` equals bit-level carryless multiplication.
+- **ProVerif** proves symbolic Dolev-Yao protocol properties (10 queries across `APQW` v2 Quad-Hybrid, `APQS` v1 streaming, and composite hybrid signatures).
+- **Kani** proves properties of the real Rust functions over every possible input, at the bit level (30 harnesses).
 
-What does not exist is a proof that the complete Rust implementations are equivalent to the FIPS, ISO, or NIST Round 4 specifications. That rests on 486 official test vectors and 73,003 differential fuzz cases. Projects that extract Rust into a proof assistant go further than this one does, and we recommend them where that assurance is required.
+What does not exist is a proof that the complete Rust implementations are equivalent to the FIPS, ISO, or NIST Round 4 specifications. That rests on 486 official test vectors, 73,003 differential fuzz cases, 10 historical exploit PoC regression tests, and a 10/10 security-guard mutation audit. Projects that extract Rust into a proof assistant go further than this one does, and we recommend them where that assurance is required.
 
 ### "Three of your 'rigidity pillars' just compare constants with themselves."
 
@@ -121,7 +122,7 @@ ML-DSA keygen (`sample_s_poly` nibble rejection `< 15`, inherent to FIPS 204) is
 
 ### "Constant time cannot be guaranteed in WebAssembly."
 
-Correct. The source has no secret-dependent branches or table lookups, the compiled bytecode is audited for the absence of division and floating-point instructions on reachable paths, and timing tests run against the WASM build. None of that controls what a JIT compiler does after tier-up, and nothing here addresses speculative execution, power or electromagnetic leakage. The native build gives stronger guarantees. Where the threat model includes a co-located attacker, do not rely on a browser.
+Correct. The source has no secret-dependent branches or table lookups, both the compiled WASM bytecode (`ratchet-checks.mjs`) and compiled native x86_64 machine code (`verify/binary_ct_audit.py`) are audited for zero division and floating-point instructions on secret-handling paths, Valgrind taint tracking checks every secret path, `ct_stack_burn()` scrubs 4 KB of vacated stack frames after FFI decaps/vault-open calls, and timing tests run against native and WASM builds. None of that controls what a JIT compiler does after tier-up, and nothing here addresses speculative execution, power or electromagnetic leakage. The native build gives stronger guarantees. Where the threat model includes a co-located attacker, do not rely on a browser.
 
 ### "Don't roll your own crypto."
 

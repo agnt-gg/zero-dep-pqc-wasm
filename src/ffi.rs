@@ -456,7 +456,9 @@ pub extern "C" fn wasm_mlkem1024_decaps(
             _ => return ERR_INVALID_PTR,
         }
     };
-    if mlkem1024::decapsulate(ct, dk, ss) { 0 } else { -1 }
+    let ok = mlkem1024::decapsulate(ct, dk, ss);
+    ct::ct_stack_burn();
+    if ok { 0 } else { -1 }
 }
 
 // -----------------------------------------------------------------------
@@ -656,6 +658,7 @@ pub extern "C" fn wasm_hqc256_decaps(
         }
     };
     hqc256::decapsulate(ct, sk, ss);
+    ct::ct_stack_burn();
     0
 }
 
@@ -1227,7 +1230,9 @@ pub extern "C" fn wasm_vault_open(
             _ => return ERR_INVALID_PTR,
         }
     };
-    envelope::vault_open(expected_suite, sk, env, aad, out)
+    let rc = envelope::vault_open(expected_suite, sk, env, aad, out);
+    ct::ct_stack_burn();
+    rc
 }
 
 // -----------------------------------------------------------------------
@@ -1293,7 +1298,9 @@ pub extern "C" fn wasm_vault_open_v2(
             _ => return ERR_INVALID_PTR,
         }
     };
-    envelope::vault_open_v2(expected_suite, sk, env, aad, out)
+    let rc = envelope::vault_open_v2(expected_suite, sk, env, aad, out);
+    ct::ct_stack_burn();
+    rc
 }
 
 // -----------------------------------------------------------------------
@@ -1948,7 +1955,9 @@ pub extern "C" fn wasm_slot_vault_open(
         ct::ct_zeroize(out);
         return ERR_INVALID_SLOT;
     }
-    envelope::vault_open(expected_suite, &slot.data[0..slot.len], env, aad, out)
+    let rc = envelope::vault_open(expected_suite, &slot.data[0..slot.len], env, aad, out);
+    ct::ct_stack_burn();
+    rc
 }
 
 /// Open an APQW v2 (full CMT-4) vault using the secret key sealed inside `slot_id`.
@@ -1993,7 +2002,9 @@ pub extern "C" fn wasm_slot_vault_open_v2(
         ct::ct_zeroize(out);
         return ERR_INVALID_SLOT;
     }
-    envelope::vault_open_v2(expected_suite, &slot.data[0..slot.len], env, aad, out)
+    let rc = envelope::vault_open_v2(expected_suite, &slot.data[0..slot.len], env, aad, out);
+    ct::ct_stack_burn();
+    rc
 }
 
 /// Sign a message with ML-DSA-87 using the secret key sealed inside `slot_id`.

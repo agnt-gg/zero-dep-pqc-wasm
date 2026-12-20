@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0
+
+Constant-time SIMD expansion, post-operation stack scrubbing, mechanized protocol verification, and adversarial hardening release. Fully backward-compatible with v1.0--v1.3.0.
+
+### Added & Accelerated
+
+- **WASM SIMD128 (`i8x16_swizzle`) & AArch64 NEON (`vqtbl1q_u8`) nibble-split carryless multiplication for HQC-5** in `src/simd.rs` + `src/hqc256.rs` (plus AArch64 NEON `mlkem_poly_reduce_neon`): eliminates the 3x gap on HQC-5 in WebAssembly SIMD128 (`5.47 ms` KeyGen / `10.83 ms` Encaps / `21.83 ms` Decaps — **3.1x faster** than portable WASM; Suite 5 Quad-Hybrid `APQW` v2 Seal `22.10 ms` / Open `32.78 ms`, **2.2--2.4x faster**), using branch-free register-LUT nibble splits with zero secret-dependent memory lookups.
+- **4 KB post-operation caller stack-frame scrubbing (`ct_stack_burn`)** in `src/ct.rs` wired across secret-bearing FFI entry points (`wasm_mlkem1024_decaps`, `wasm_hqc256_decaps`, `wasm_vault_open`, `wasm_vault_open_v2`, `wasm_slot_vault_open`, `wasm_slot_vault_open_v2`) to overwrite spilled LLVM stack slots before returning to host callers.
+- **12 new Lean 4.36.0 kernel-checked theorems (`75/75` total)** in `proofs/PqcCore/Fortress.lean`: nibble-split `clmul4`/`clmul8` exactness over all 8-bit operands and all 15 output bits, HQC `LAST_WORD_MASK` partition & concatenated code bounds, Quad-Hybrid KMAC256 single-block proof, `APQW` v2 CMT-4 non-equivocation, hybrid signature PK/context binding and dual-component requirement, `APQS` STREAM nonce injectivity, X25519 clamped high-byte MSB, and `ct_stack_burn` frame size (`0 sorryAx`, `0 ofReduceBool`, standard axioms only).
+- **ProVerif 2.05 mechanized symbolic protocol proofs (`10/10` queries TRUE)** in `proofs/protocol/` (`apqs_v1_stream.pv`, `apqw_v2_quad_hybrid.pv`, `hybrid_sig_v1.pv`, `run_proverif.sh`): proves Dolev-Yao secrecy of Suite 5 Quad-Hybrid when any 3 of 4 hard-problem families are broken, CMT-4 non-equivocation, honest-envelope non-malleability, `APQS` stream secrecy/ordering/finality, and composite hybrid signature unforgeability when either component is compromised.
+- **5 new Kani 0.68.0 CBMC symbolic proofs (`30/30` total)** in `src/kani_proofs.rs`: `kani_hqc256_last_word_mask_padding_bits`, `kani_nibble_split_clmul8_exact`, `kani_x25519_clamp_invariants`, `kani_apqw_v2_cross_suite_rejects_and_wipes`, and `kani_ct_stack_burn_safe`.
+- **10 historical cryptographic exploit PoC regression tests (`39/39` Rust tests)** in `src/redteam_pocs.rs`: KyberSlash non-canonical modulus encoding, HQC-5 unused padding-bit FO rejection, malicious-sender GHASH equivocation defeated by `APQW` v2 CMT-4, all 30 cross-suite/cross-version downgrades, composite signature stripping/PK substitution, RFC 7748 all small-subgroup X25519 points, `APQS` stream truncation/reorder/final-bit forgery, FrodoKEM-1344 exact FO implicit-rejection key verification, ML-DSA-87 fault/tamper rejection, and hostile FFI caller pointer/overlap torture (also executed under Miri).
+- **Post-LLVM binary constant-time disassembly audit (`verify/binary_ct_audit.py`)**: disassembles compiled Linux `libpqc_core.a` archives and fails on any hardware division or floating-point opcode in secret-handling functions (`210` funcs / `59,276` insns SIMD, `198` funcs / `60,956` insns scalar; `divOps=0, fpOps=0`).
+- **10-guard cryptographic security mutation auditor (`verify/mutation_audit.py`)**: mutates 10 critical cryptographic checks one at a time in an isolated copy and verifies a `10/10` (`100.0%`) mutant kill rate (caught and closed an assertion gap in `redteam_08` FrodoKEM FO testing).
+
 ## 1.3.0
 
 Four-family post-quantum diversification release adding NIST Round 4 **HQC-5 (v5.1.0)** code-based KEM, **Suite 5 Quad-Hybrid**, **Suite 6 Pure HQC-5**, hardware `PCLMULQDQ` acceleration, 100 official HQC-5 reference KATs, 8 new Lean 4.36.0 theorems, and 4 new Kani CBMC proofs.

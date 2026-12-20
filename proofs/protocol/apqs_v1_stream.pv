@@ -1,0 +1,68 @@
+(* Mechanized ProVerif Security Proof for APQS v1 Chunked STREAM AEAD.
+ *
+ * Proves:
+ *  1. Confidentiality of every chunk under a 2-chunk stream.
+ *  2. Strict ordering & anti-reordering: chunk 1 can only be accepted after chunk 0
+ *     with the exact (hdr_hash, counter=0/1, final=false/true) binding.
+ *  3. Anti-truncation & final-bit authenticity: receiver accepts final chunk 1 only if
+ *     the sender explicitly marked chunk 1 as final under the same stream header.
+ *)
+
+free c : channel.
+
+type symkey.
+type nonce_prefix.
+type tag.
+
+fun make_nonce(nonce_prefix, bitstring, bool) : bitstring.
+fun make_aad(bitstring, bitstring, bool) : bitstring.
+fun aead_enc(symkey, bitstring, bitstring, bitstring) : bitstring.
+reduc forall k: symkey, n: bitstring, a: bitstring, m: bitstring;
+  aead_dec(k, n, a, aead_enc(k, n, a, m)) = m.
+
+fun kmac_hdr(symkey, bitstring, bitstring) : tag.
+fun h_hdr(bitstring, bitstring) : bitstring.
+
+const CTR_0 : bitstring.
+const CTR_1 : bitstring.
+const HDR_APQS : bitstring.
+
+free chunk0_secret : bitstring [private].
+free chunk1_secret : bitstring [private].
+
+event SentChunk(bitstring, bitstring, bool, bitstring).
+event RecvChunk(bitstring, bitstring, bool, bitstring).
+
+query attacker(chunk0_secret).
+query attacker(chunk1_secret).
+
+query hh: bitstring, ctr: bitstring, fin: bool, m: bitstring;
+  event(RecvChunk(hh, ctr, fin, m)) ==> event(SentChunk(hh, ctr, fin, m)).
+
+process
+  new k_aes: symkey;
+  new k_cmt: symkey;
+  new np: nonce_prefix;
+  new aad: bitstring;
+  let htag = kmac_hdr(k_cmt, HDR_APQS, aad) in
+  let hh = h_hdr(HDR_APQS, aad) in
+  (
+    (* Sender emits header + chunk 0 (non-final) + chunk 1 (final) *)
+    out(c, (HDR_APQS, aad, htag));
+    event SentChunk(hh, CTR_0, false, chunk0_secret);
+    out(c, aead_enc(k_aes, make_nonce(np, CTR_0, false), make_aad(hh, CTR_0, false), chunk0_secret));
+    event SentChunk(hh, CTR_1, true, chunk1_secret);
+    out(c, aead_enc(k_aes, make_nonce(np, CTR_1, true), make_aad(hh, CTR_1, true), chunk1_secret))
+  ) | (
+    (* Receiver verifies header commitment, then opens chunk 0 (false) and chunk 1 (true) *)
+    in(c, (hdr: bitstring, rx_aad: bitstring, rx_htag: tag));
+    if hdr = HDR_APQS then
+    if rx_htag = kmac_hdr(k_cmt, hdr, rx_aad) then
+    let rx_hh = h_hdr(hdr, rx_aad) in
+    in(c, ct0: bitstring);
+    let m0 = aead_dec(k_aes, make_nonce(np, CTR_0, false), make_aad(rx_hh, CTR_0, false), ct0) in
+    event RecvChunk(rx_hh, CTR_0, false, m0);
+    in(c, ct1: bitstring);
+    let m1 = aead_dec(k_aes, make_nonce(np, CTR_1, true), make_aad(rx_hh, CTR_1, true), ct1) in
+    event RecvChunk(rx_hh, CTR_1, true, m1)
+  )

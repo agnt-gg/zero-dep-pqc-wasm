@@ -530,6 +530,18 @@ fn schoolbook_mul(r: &mut [u64], a: &[u64], b: &[u64]) {
             return;
         }
     }
+    #[cfg(all(feature = "simd", target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if crate::simd::wasm_simd::hqc_schoolbook_mul_simd128(r, a, b) {
+            return;
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64", not(miri), not(kani)))]
+    {
+        if crate::simd::aarch64::hqc_schoolbook_mul_if_supported(r, a, b) {
+            return;
+        }
+    }
     let n = a.len();
     let mut i = 0;
     while i < 2 * n {
