@@ -78,6 +78,9 @@ ML-KEM is efficient because its lattices have algebraic structure: polynomials o
 
 The library ships only the highest ML-KEM and ML-DSA levels. FrodoKEM-1344~\cite{frodo} supplies the unstructured complement: its public matrix is a generic $1344 \times 1344$ matrix over $\mathbb{Z}_{2^{16}}$ with no polynomial ring, module structure, or NTT. It is specified in ISO/IEC~18033-2:2006/Amd~2:2026~\cite{iso18033} and recommended in BSI~TR-02102-1~\cite{bsi}. It is roughly $130\times$--$150\times$ slower than ML-KEM-1024 and $14\times$ larger, which is what the absence of structure costs.
 
+\paragraph{Why HQC-5.}
+FrodoKEM removes algebraic ring structure, but both ML-KEM and FrodoKEM still rest on Learning With Errors. Version~1.3.0 adds NIST Round~4 HQC-5 (v5.1.0)~\cite{hqc2025}, a Category~5 code-based KEM resting on Quasi-Cyclic Syndrome Decoding (QCSD) over $\mathbb{F}_2[X]/(X^n - 1)$ ($n = 57{,}637$ prime)---completely independent of both lattices and elliptic curves. Messages are protected by a concatenated Reed--Solomon $[90,32,59]$ ($t=29$) and $5\times$-duplicated Reed--Muller $\mathrm{RM}(1,7)$ code ($n_1 n_2 = 57{,}600$, $\mathrm{DFR} < 2^{-256}$), with compact keys ($\mathrm{pk} = 7{,}237$\,B, $\mathrm{sk} = 32$\,B master seed, $\mathrm{ct} = 14{,}421$\,B). Our clean-room \texttt{src/hqc256.rs} (zero \texttt{unsafe}) derives every $\mathbb{F}_{2^8}$ (mod \texttt{0x11B}, $\alpha = \texttt{0x03}$) and Reed--Solomon generator table at compile time, replaces variable shifts with a 6-stage constant-shift barrel shifter (\texttt{ct\_bit\_u64}), enforces strict Fujisaki--Okamoto padding-bit rejection on the unused top 27 bits of \texttt{u[7204]}, and dispatches binary polynomial schoolbook sub-products to x86\_64 \texttt{PCLMULQDQ} via runtime CPUID detection (0.40/0.75/1.48\,ms natively). Stacking all four families into Suite~5 Quad-Hybrid (\texttt{X25519 + ML-KEM-1024 + FrodoKEM-1344 + HQC-5}) adds only 0.56\,ms over Suite~3 natively while hedging against a breakthrough in any three of the four hard-problem families.
+
 \paragraph{The QROM combiner and binding.}
 Each component KEM yields a 32-byte secret. For Suite~3 under \texttt{APQW} v2 the session keys are
 \[
@@ -100,7 +103,10 @@ AES-256-GCM alone is not key-committing and caps integrity at 128-bit GHASH ($12
   \item \textbf{\texttt{APQW} v1 (CMT-1):} computes a 256-bit KMAC256 tag over $\mathsf{header} \,\|\, \mathsf{ct} \,\|\, \mathsf{tag}_{\text{GCM}} \,\|\, \mathsf{aad}$. This prevents multi-key invisible-salamander decryption, but because $\mathsf{ct}_{\text{AEAD}}$ is excluded, a malicious sender who knows $K_{\text{AES}}$ (and hence the GHASH subkey $H$) can linearly equivocate $\mathsf{ct}_{\text{AEAD}}$ while keeping $\mathsf{tag}_{\text{GCM}}$ and the commitment tag fixed, and ciphertext tampering fails at a later stage than header tampering.
   \item \textbf{\texttt{APQW} v2 (full CMT-4~\cite{bh2022}):} keeps the exact same wire overhead ($8 + |\mathsf{ct}_{\text{KEM}}| + |\mathsf{pt}| + 16 + 32$ bytes) but computes
   \[
-  T_{\text{CMT4}} = \mathrm{KMAC256}\bigl(K_{\text{commit}},\; \mathsf{header} \,\|\, \mathsf{ct}_{\text{KEM}} \,\|\, |\mathsf{aad}|_{64} \,\|\, \mathsf{aad} \,\|\, |\mathsf{ct}_{\text{AEAD}}|_{64} \,\|\, \mathsf{ct}_{\text{AEAD}} \,\|\, \mathsf{tag}_{\text{GCM}},\; \text{``APQW-v2-CMT4''}\bigr).
+  \begin{aligned}
+  T_{\text{CMT4}} = \mathrm{KMAC256}\bigl(&K_{\text{commit}},\; \mathsf{header} \,\|\, \mathsf{ct}_{\text{KEM}} \,\|\, |\mathsf{aad}|_{64} \,\|\, \mathsf{aad} \\
+  &\;\|\, |\mathsf{ct}_{\text{AEAD}}|_{64} \,\|\, \mathsf{ct}_{\text{AEAD}} \,\|\, \mathsf{tag}_{\text{GCM}},\; \text{``APQW-v2-CMT4''}\bigr).
+  \end{aligned}
   \]
   This commits simultaneously to $(K, N, A, M)$ (CMT-4), upgrades payload integrity from 128-bit GHASH to 256-bit KMAC256 (128-bit quantum security), and checks the entire envelope in one pass before AES-GCM decryption—eliminating the failure-stage timing split. \texttt{vault\_open\_v2} rejects v1 headers and \texttt{vault\_open} rejects v2 headers (no cross-version downgrade).
   \item \textbf{\texttt{APQS} v1 (\texttt{OAE2} / \texttt{STREAM}~\cite{hrrv2015}):} authenticates a 256-bit header key commitment upfront and encrypts chunks with nonce $\mathsf{prefix}_7 \,\|\, \mathsf{ctr}_{32} \,\|\, \mathsf{final}_1$ and per-chunk AAD binding the header hash, counter and finality bit. Counter wrap is refused and truncation or reordering fails closed.
@@ -118,10 +124,11 @@ Mixing primitives across security families requires accounting for the weakest l
 
 \begin{table}[t]
 \centering
-\caption{Concrete classical and quantum security accounting for Suite~3 (\texttt{APQW} v2) and Composite Hybrid Signatures.}
+\caption{Concrete classical and quantum security accounting for Suites~3 and~5 (\texttt{APQW} v2) and Composite Hybrid Signatures.}
 \label{tab:security-levels}
 \footnotesize
-\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{3.6cm}rr>{\raggedright\arraybackslash}p{4.3cm}@{}}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{3.2cm}rr>{\raggedright\arraybackslash}p{4.0cm}@{}}
 \toprule
 \textbf{Component} & \textbf{Role / Assumption} & \textbf{Classical} & \textbf{Quantum} & \textbf{Concrete Notes / Bottleneck} \\
 \midrule
@@ -231,19 +238,20 @@ Table~\ref{tab:perf} reports complete measurements on one core of an Intel Core 
 \caption{Measured latency (Intel Core i9-10850K @ 3.60\,GHz, \texttt{rustc 1.97.1}, Node~v22.16.0). Native uses AES-NI, PCLMULQDQ and AVX2; WebAssembly figures are medians (64\,B payloads for vaults/sigs).}
 \label{tab:perf}
 \footnotesize
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
 \textbf{Operation} & \textbf{Native x86\_64} & \textbf{WASM Portable} & \textbf{WASM SIMD128} \\
 \midrule
 Module binary size (0 host imports) & --- & 283.9\,KB & 323.0\,KB \\
-ML-KEM-1024 KeyGen / Encaps / Decaps & 0.050 / 0.059 / 0.074\,ms & 0.067 / 0.079 / 0.099\,ms & 0.059 / 0.067 / 0.085\,ms \\
-FrodoKEM-1344 KeyGen / Encaps / Decaps & 8.00 / 8.04 / 8.02\,ms & 15.02 / 15.78 / 15.76\,ms & 9.87 / 10.27 / 10.23\,ms \\
-HQC-5 KeyGen / Encaps / Decaps & 0.40 / 0.75 / 1.48\,ms & 17.12 / 34.12 / 68.36\,ms & 17.06 / 34.13 / 68.05\,ms \\
+ML-KEM-1024 KG / Enc / Dec & 0.050 / 0.059 / 0.074\,ms & 0.067 / 0.079 / 0.099\,ms & 0.059 / 0.067 / 0.085\,ms \\
+FrodoKEM-1344 KG / Enc / Dec & 8.00 / 8.04 / 8.02\,ms & 15.02 / 15.78 / 15.76\,ms & 9.87 / 10.27 / 10.23\,ms \\
+HQC-5 KG / Enc / Dec & 0.40 / 0.75 / 1.48\,ms & 17.12 / 34.12 / 68.36\,ms & 17.06 / 34.13 / 68.05\,ms \\
 Suite 3 \texttt{APQW} v2 (CMT-4) Seal / Open & 9.23 / 9.14\,ms & 16.64 / 16.38\,ms & 11.05 / 10.84\,ms \\
-Suite 5 \texttt{APQW} v2 (Quad CMT-4) Seal / Open & 9.79 / 10.22\,ms & 51.44 / 86.37\,ms & 48.33 / 79.31\,ms \\
+Suite 5 \texttt{APQW} v2 (Quad) Seal / Open & 9.79 / 10.22\,ms & 51.44 / 86.37\,ms & 48.33 / 79.31\,ms \\
 X25519 ScalarMult & 0.054\,ms & 0.270\,ms & 0.272\,ms \\
-ML-DSA-87 KeyGen / Sign (CT) / Verify & 0.181 / 0.342 / 0.188\,ms & 0.218 / 1.499 / 0.229\,ms & 0.227 / 1.627 / 0.244\,ms \\
-Composite Sig (ML-DSA+SLH) KG / Sign / Ver & 102.5 / 1236.4 / 1.91\,ms & 119.3 / 1442.7 / 2.26\,ms & 119.7 / 1459.3 / 2.27\,ms \\
+ML-DSA-87 KG / Sign (CT) / Ver & 0.181 / 0.342 / 0.188\,ms & 0.218 / 1.499 / 0.229\,ms & 0.227 / 1.627 / 0.244\,ms \\
+Composite Sig KG / Sign / Ver & 102.5 / 1236.4 / 1.91\,ms & 119.3 / 1442.7 / 2.26\,ms & 119.7 / 1459.3 / 2.27\,ms \\
 AES-256-GCM (64\,KB) & 1,648.5\,MB/s & 5.9\,MB/s & 4.7\,MB/s \\
 \bottomrule
 \end{tabular}
@@ -293,6 +301,7 @@ Every number above is reproduced from commands in the repository: \texttt{cargo 
 \bibitem{fips204} NIST, ``Module-Lattice-Based Digital Signature Standard,'' \textit{FIPS PUB 204}, Aug.~2024.
 \bibitem{fips205} NIST, ``Stateless Hash-Based Digital Signature Standard,'' \textit{FIPS PUB 205}, Aug.~2024.
 \bibitem{frodo} E.~Alkim, J.~W.~Bos, L.~Ducas, P.~Longa, I.~Mironov, M.~Naehrig, V.~Nikolaenko, C.~Peikert, A.~Raghunathan, and D.~Stebila, ``FrodoKEM: Learning With Errors Key Encapsulation,'' \url{https://frodokem.org}.
+\bibitem{hqc2025} C.~Aguilar~Melchor, N.~Aragon, S.~Bettaieb, L.~Bidoux, O.~Blazy, J.-C.~Deneuville, P.~Gaborit, E.~Persichetti, G.~Z\'emor, and I.~Bourges, ``HQC: Hamming Quasi-Cyclic,'' NIST Round~4 PQC Selection, Specification v5.1.0, 2025, \url{https://pqc-hqc.org}.
 \bibitem{iso18033} ISO/IEC, ``Information technology --- Security techniques --- Encryption algorithms --- Part 2: Asymmetric ciphers --- Amendment 2,'' \textit{ISO/IEC 18033-2:2006/Amd~2:2026}.
 \bibitem{bsi} Bundesamt f\"ur Sicherheit in der Informationstechnik, ``Cryptographic Mechanisms: Recommendations and Key Lengths,'' \textit{BSI TR-02102-1}, Version 2026-01.
 \bibitem{anthropic2026} Anthropic, lattice cryptanalysis papers, Nov.~2026, \url{https://github.com/anthropics/formal-math/tree/lattice-papers/lattices}.
