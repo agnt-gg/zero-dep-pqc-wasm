@@ -8,7 +8,7 @@ Post-quantum cryptography with no single point of trust. Not a standards body, n
 - Live demo (runs offline, makes no network requests): https://agnt.gg/creation?id=IPfK1pfe
 - Objections and answers: [docs/OBJECTIONS.md](docs/OBJECTIONS.md)
 
-> **Status.** Version 1.2.0. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
+> **Status.** Version 1.2.1. This code has **not** been independently audited. Use it to learn, to experiment and to verify. Do not rely on it alone to protect anything whose loss you cannot accept until an external review exists. See [Known limits](#known-limits).
 
 ## The idea in three sentences
 
@@ -52,13 +52,13 @@ cargo build --release --target wasm32-unknown-unknown
 node ratchet-checks.mjs
 PQC_WASM_SIMD128=1 node ratchet-checks.mjs   # the same 16 gates against the SIMD128 build
 
-# 3. Kernel-check all 60 Lean theorems and print the axioms each one uses
+# 3. Kernel-check all 55 Lean theorems and print the axioms each one uses
 cd proofs
 for m in Rigidity Arithmetic Encryption Hardening Frodo; do lean -o PqcCore/$m.olean PqcCore/$m.lean; done
 LEAN_PATH=. lean VerifyAll.lean
 cd ..
 
-# 4. Symbolic proofs on the Rust source itself (20 harnesses)
+# 4. Symbolic proofs on the Rust source itself (21 harnesses)
 cargo kani --output-format=terse
 
 # 5. Reproducible WebAssembly benchmarks (portable + SIMD128)
@@ -75,8 +75,8 @@ What the 16 gates check, in order: no third-party crates; a WASM build with 0 im
 
 Continuous integration runs the same steps against both the portable and the SIMD128 build, plus Miri, Valgrind taint tracking with a failing exit code, and the differential fuzzer. Current published artifacts:
 
-- `dist/pqc_core.wasm` (228.7 KB) SHA-256 `770ee9f47f7ce4199b2f1ab8dd795d408559d7bb876b66730aa849f7050563d9`
-- `dist/pqc_core_simd128.wasm` (267.9 KB) SHA-256 `406d8505aa51efdb44b748d986210648d34de36c5e3faadf10152d9f8b6f090a`
+- `dist/pqc_core.wasm` (231.8 KB) SHA-256 `302e4fd8c97232c66cac7f859a2d647b76f1113a0b6f3d72e3d877873c2aaf71`
+- `dist/pqc_core_simd128.wasm` (271.0 KB) SHA-256 `642c13bd1ef9cf2a9778e8de67e411bc5b5da62408234e0376c4e904b2200588`
 
 ### The 7-pillar parameter audit
 
@@ -98,10 +98,10 @@ Being precise here matters more than a long list.
 
 | Method | Scope | Result |
 |---|---|---|
-| **Lean 4.36.0** kernel proofs | 39 algebraic/codec/protocol invariants + 21 parameter/size/domain checks (incl. `APQW` v2 CMT-4 binding, SP 800-38D GCTR non-wrap, composite hybrid sigs) | 60 / 60 theorems; 0 `sorry`, 0 `native_decide`, standard axioms only |
-| **Kani** (CBMC) symbolic proofs | Bit-precise properties of real Rust functions for every possible input (CT helpers, reductions, ML-DSA `make_hint`/`use_hint`, FrodoKEM sampler/codec, SP 800-38D GCM limits, DRBG entropy floor, `APQW` v2 version pinning, FFI overlap) | 20 / 20 harnesses (16 s) |
-| **Miri** | Undefined behaviour and aliasing in the test suite, including `APQW` v2 and C ABI (`pqc_stream_*_ctx`) | 13 tests, 0 findings |
-| **Valgrind** taint tracking | Secret-dependent branches and memory indices in X25519, AES-GCM, ML-KEM, FrodoKEM (keygen, encaps, both decaps paths) and `APQW` v1 & v2 hybrid/triple opens | 0 findings in SIMD and scalar builds |
+| **Lean 4.36.0** kernel proofs | 34 algebraic/codec/protocol invariants + 21 parameter/size/domain checks (incl. `APQW` v2 CMT-4 binding, SP 800-38D GCTR non-wrap; trivial `by simp` tautologies pruned) | 55 / 55 theorems; 0 `sorry`, 0 `native_decide`, standard axioms only |
+| **Kani** (CBMC) symbolic proofs | Bit-precise properties of real Rust functions for every possible input (CT helpers, reductions, ML-DSA `make_hint`/`use_hint` & `sample_in_ball_ct_byte`, FrodoKEM sampler/codec, SP 800-38D GCM limits, DRBG entropy floor, `APQW` v2 version pinning, FFI overlap) | 21 / 21 harnesses |
+| **Miri** | Undefined behaviour and aliasing in the test suite, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, and 46 KB Suite 3/4 FFI slot paths | 15 tests, 0 findings |
+| **Valgrind** taint tracking | Secret-dependent branches and memory indices in X25519, AES-GCM, ML-KEM, **ML-DSA-87 signing**, FrodoKEM (keygen, encaps, both decaps paths), and `APQW` v1 & v2 hybrid/triple opens | 0 findings in SIMD and scalar builds |
 | **Timing** (`rdtscp`, paired t-test) | Valid versus rejected ciphertexts, extreme versus random keys, for ML-KEM, FrodoKEM, X25519 and AES-GCM | Secondary check (threshold 4.5 within 3 attempts). Development machine (v1.2.0): `+0.17`, `+1.14`, `+0.67`, `+0.56` on attempt 1/3; WASM `|t| <= 1.03` (portable) and `<= 0.48` (SIMD128). Taint tracking is primary evidence. |
 | **Official test vectors** | NIST ACVP, Wycheproof, and the FrodoKEM reference file | 386 / 386 |
 | **Differential fuzzing** | Against OpenSSL 3.0.13, between build profiles, and adversarial `APQW` v1 & v2 mutation | 70,503 / 70,503 cases |
@@ -111,8 +111,8 @@ Being precise here matters more than a long list.
 
 - There is no machine-checked proof that the full Rust implementations equal the FIPS or ISO specifications. Functional correctness rests on the official vectors and differential tests. The Lean proofs establish mathematical/model facts; Kani establishes bit-precise properties on individual Rust functions.
 - The QROM single-block KMAC256 combiner and CMT-4 security arguments are analytical, not mechanized in EasyCrypt/CryptoVerif.
-- ML-DSA keygen (`sample_s_poly` nibble rejection) and signing (rejected-iteration `sample_in_ball`) are not taint-tracked; the rejection-predicate check itself evaluates all predicates without early exit.
-- Valgrind passes with six explicit declassification points, each a single accept or reject verdict that the caller's return code reveals anyway. Find them with `grep -rn declassify_u8 src/`.
+- ML-DSA-87 signing runs under Valgrind taint tracking with constant-time `sample_in_ball_ct` and branch-free rejection checks; ML-DSA keygen (`sample_s_poly` nibble rejection `< 15`, inherent to FIPS 204) is not taint-tracked.
+- Valgrind passes with nine explicit declassification points, each releasing a single public verdict or already-accepted public signature byte. Find them with `grep -rn declassify_u8 src/`.
 - No tool here addresses power analysis, electromagnetic emanation, fault injection or speculative execution. In a browser, the JIT compiler is outside our control.
 - There is no post-quantum key establishment here that is not lattice-based. See below.
 
@@ -162,13 +162,13 @@ The same functions are available to C and C++ through [`include/pqc_core.h`](inc
 | `x25519.rs` | RFC 7748 | Five-limb field arithmetic, `SecretBuf` scalar and `SecretU64::ct_cswap` ladder |
 | `mlkem1024.rs` | FIPS 203 | Division-free arithmetic (`ct_barrier_u16`), `SecretBuf`, key validation |
 | `frodokem1344.rs` | ISO/IEC 18033-2:2006/Amd 2:2026 | Plain LWE, salted variant, `ct_barrier_u16` sampler, ~65 KB peak decaps stack, no `unsafe` |
-| `mldsa87.rs` | FIPS 204 | `SecretI32`/`Choice` branch-free norm checks, all rejection conditions evaluated, verify-after-sign |
+| `mldsa87.rs` | FIPS 204 | `SecretI32`/`Choice` branch-free norm checks, constant-time `sample_in_ball_ct`, verify-after-sign |
 | `slhdsa256s.rs` | FIPS 205 | Hash-only signatures |
 | `hybrid_sig.rs` | Composite ML-DSA + SLH-DSA | Public-key-bound stripping-resistant combiner, no `unsafe` |
 | `envelope.rs` | `APQW` v1/v2, `APQS` v1 | Four suites, QROM combiner, CMT-1 (v1) + CMT-4 (v2), `STREAM`, checked `i32` bounds, no `unsafe` |
 | `ct.rs`, `secret.rs` | | `ct_barrier_u8/16/32/64`, secret wrapper types integrated into hot paths, volatile wiping |
 | `rigidity.rs` | | The 7-pillar audit |
-| `lib.rs` | C ABI | 65 exports with pointer, overlap and length checks; 8 opaque key slots; caller-owned DRBG & stream contexts |
+| `lib.rs`, `ffi.rs` | C ABI | 52-line crate root; `ffi.rs` holds 65 exports with pointer, overlap and length checks, 8 opaque key slots, and caller-owned DRBG & stream contexts (`tests.rs` and `kani_proofs.rs` separated) |
 
 Performance on one Intel Core i9-10850K core (`rustc 1.97.1`, Node v22.16.0; reproduced via `verify/ctgrind_bench.c` and `verify/bench_wasm.mjs`): ML-KEM-1024 ~0.065--0.088 ms native / 0.067--0.099 ms WASM; X25519 0.059 ms native / 0.273 ms WASM; AES-256-GCM 1,315 MB/s native (AES-NI) / 6.0 MB/s WASM (bitsliced); FrodoKEM-1344 9.3--10.1 ms native / 15.1--17.4 ms portable WASM / 10.0--12.2 ms SIMD128 WASM; Suite 3 `APQW` v2 (CMT-4) seal/open 10.1--10.4 ms native / 16.5--16.8 ms portable WASM / 11.0--11.2 ms SIMD128 WASM.
 

@@ -117,9 +117,9 @@ That was a fair reading of version 1.0. As of 1.1 the documentation separates pi
 
 ### "Valgrind says clean. Did you declassify your way there?"
 
-There are six declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the commitment verdict in the three envelope formats (`APQW` v1, `APQW` v2 CMT-4, and `APQS` v1), and the X25519 all-zero check. Each releases a single accept or reject bit that the function's return code reveals anyway. With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, FrodoKEM key generation, encapsulation and both decapsulation paths, or `APQW` v1/v2 hybrid and triple-hybrid opens. CI runs it with a failing exit code.
+There are nine declassification points and you can list them with `grep -rn declassify_u8 src/`: the GCM tag verdict in the two AES implementations, the commitment verdict in the three envelope formats (`APQW` v1, `APQW` v2 CMT-4, and `APQS` v1), the X25519 all-zero check, and three sites in `mldsa87.rs` (single-block completion of `sample_in_ball_ct` which holds with probability `> 1 - 10^-35`, the public Fiat-Shamir accept/reject verdict per attempt, and the hint bits of the already-accepted public signature in `pack_hints`). With those marked, Valgrind reports nothing in X25519, AES-GCM, ML-KEM, ML-DSA-87 signing, FrodoKEM key generation, encapsulation and both decapsulation paths, or `APQW` v1/v2 hybrid and triple-hybrid opens. CI runs it with a failing exit code.
 
-ML-DSA keygen (`sample_s_poly` nibble rejection) and signing (rejected-iteration `sample_in_ball`) are not taint-tracked; see `docs/AUDIT-READINESS.md`.
+ML-DSA keygen (`sample_s_poly` nibble rejection `< 15`, inherent to FIPS 204) is not taint-tracked; see `docs/AUDIT-READINESS.md`.
 
 ### "Constant time cannot be guaranteed in WebAssembly."
 

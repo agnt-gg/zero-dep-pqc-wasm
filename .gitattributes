@@ -1,0 +1,6 @@
+# Keep GitHub Linguist classification focused on hand-written Rust/Lean/C source
+demo.html linguist-generated=true
+dist/* linguist-generated=true
+paper/*.pdf linguist-generated=true binary
+verify/vectors/* linguist-vendored=true
+Cargo.lock linguist-generated=true

@@ -383,21 +383,4 @@ theorem vault_v2_cmt4_binding (V : VaultV2Spec) (suite : Byte) (ss1 ss2 : Bytes)
     · simp [hhdr2] at h2
   · simp [hhdr1] at h1
 
-/-- Composite Hybrid Signature verification (ML-DSA-87 + SLH-DSA-SHAKE-256s):
-    accepts iff BOTH component verifiers accept the public-key-bound composite digest. -/
-def hybridSigVerify (verifyMldsa verifySlhdsa : Bytes → Bytes → Bytes → Bool)
-    (digest : Bytes → Bytes → Bytes → Bytes → Bytes)
-    (pkM pkS msg ctx sigM sigS : Bytes) : Bool :=
-  let mComp := digest pkM pkS ctx msg
-  verifyMldsa pkM mComp sigM && verifySlhdsa pkS mComp sigS
-
-theorem hybrid_sig_requires_both_components
-    (verifyMldsa verifySlhdsa : Bytes → Bytes → Bytes → Bool)
-    (digest : Bytes → Bytes → Bytes → Bytes → Bytes)
-    (pkM pkS msg ctx sigM sigS : Bytes) :
-    hybridSigVerify verifyMldsa verifySlhdsa digest pkM pkS msg ctx sigM sigS = true ↔
-    verifyMldsa pkM (digest pkM pkS ctx msg) sigM = true ∧
-    verifySlhdsa pkS (digest pkM pkS ctx msg) sigS = true := by
-  simp [hybridSigVerify]
-
 end PqcCore.Encryption

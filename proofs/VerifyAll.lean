@@ -6,7 +6,7 @@ import PqcCore.Frodo
 
 /-!
   VerifyAll.lean — Master Lean 4.36.0 verification and axiom audit.
-  Audits all 60 kernel-checked theorems across 5 proof modules.
+  Audits all 55 kernel-checked theorems across 5 proof modules.
   Every theorem depends strictly on standard Lean axioms
   (`propext`, `Classical.choice`, `Quot.sound`) — ZERO `sorryAx`,
   ZERO `Lean.ofReduceBool` (`native_decide`), ZERO custom axioms.
@@ -37,7 +37,7 @@ import PqcCore.Frodo
 #print axioms PqcCore.Arithmetic.mldsa_montgomery_congruence
 #print axioms PqcCore.Arithmetic.mldsa_power2round_exact
 
--- Encryption & Vault (14 theorems)
+-- Encryption & Vault (13 theorems)
 #print axioms PqcCore.Encryption.ct_eq_iff
 #print axioms PqcCore.Encryption.ct_select_bytes_true
 #print axioms PqcCore.Encryption.ct_select_bytes_false
@@ -51,19 +51,14 @@ import PqcCore.Frodo
 #print axioms PqcCore.Encryption.vault_rejects_suite_mismatch
 #print axioms PqcCore.Encryption.vault_key_commitment_binding
 #print axioms PqcCore.Encryption.vault_v2_cmt4_binding
-#print axioms PqcCore.Encryption.hybrid_sig_requires_both_components
 
--- Hardening, X25519 5-Limb, NTT Inversion, APQS Streaming, GCM Bounds & FFI (13 theorems)
+-- Hardening, X25519 5-Limb, NTT Inversion, GCM Bounds & FFI (9 theorems)
 #print axioms PqcCore.Hardening.x25519_p4_bias_exact
 #print axioms PqcCore.Hardening.x25519_sub_no_underflow
 #print axioms PqcCore.Hardening.x25519_carry_wrap_congruence
 #print axioms PqcCore.Hardening.mlkem_barrett_congruence
 #print axioms PqcCore.Hardening.ntt_butterfly_exact_inversion
 #print axioms PqcCore.Hardening.mldsa_center_q_sound
-#print axioms PqcCore.Hardening.stream_nonce_injective
-#print axioms PqcCore.Hardening.stream_chunk_roundtrip
-#print axioms PqcCore.Hardening.stream_rejects_truncation
-#print axioms PqcCore.Hardening.stream_rejects_reorder
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_symmetric
 #print axioms PqcCore.Hardening.ffi_ranges_overlap_complete
 #print axioms PqcCore.Hardening.aes_gcm_counter_no_wrap

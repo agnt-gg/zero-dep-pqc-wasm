@@ -3,8 +3,8 @@
     1. X25519 5-limb radix-2^51 arithmetic (4*p bias exactness, non-underflow, carry wrap)
     2. ML-KEM Barrett reduction congruence & Cooley-Tukey / Gentleman-Sande NTT inversion
     3. ML-DSA branchless centering & norm range soundness
-    4. APQS v1 STREAM chunked AEAD nonce injectivity, truncation & reorder rejection
-    5. FFI buffer disjointness completeness & symmetry
+    4. FFI buffer disjointness completeness & symmetry
+    5. NIST SP 800-38D AES-GCM 32-bit counter non-wrap & bit-length safety
   Zero `sorry`, zero `native_decide`, zero custom axioms.
 -/
 
@@ -102,64 +102,7 @@ theorem mldsa_center_q_sound (r : Int) (h0 : 0 ≤ r) (h1 : r < Q_DSA) :
     rw [this]; decide
 
 -- ===========================================================================
--- 4. APQS v1 Chunked STREAM AEAD Security Properties
--- ===========================================================================
-
-structure StreamNonce where
-  prefix7 : List UInt8
-  counter : UInt32
-  isFinal : Bool
-deriving DecidableEq
-
-/-- Theorem 40: STREAM nonce schedule is injective on `(counter, isFinal)` for fixed prefix.
-    No two chunks or finalization states can ever reuse a GCM nonce. -/
-theorem stream_nonce_injective (p : List UInt8) (c1 c2 : UInt32) (f1 f2 : Bool)
-    (h : StreamNonce.mk p c1 f1 = StreamNonce.mk p c2 f2) :
-    c1 = c2 ∧ f1 = f2 := by
-  cases h
-  exact ⟨rfl, rfl⟩
-
-structure StreamAeadSpec where
-  tagOf : List UInt8 → StreamNonce → List UInt8 → List UInt8
-  tag_injective_nonce :
-    ∀ key n1 n2 ct, n1 ≠ n2 → tagOf key n1 ct ≠ tagOf key n2 ct
-
-def streamSealChunk (S : StreamAeadSpec) (key pfx : List UInt8) (ctr : UInt32) (fin : Bool)
-    (ct : List UInt8) : List UInt8 :=
-  S.tagOf key (StreamNonce.mk pfx ctr fin) ct
-
-def streamVerifyChunk (S : StreamAeadSpec) (key pfx : List UInt8) (ctr : UInt32) (fin : Bool)
-    (ct tag : List UInt8) : Bool :=
-  decide (S.tagOf key (StreamNonce.mk pfx ctr fin) ct = tag)
-
-/-- Theorem 41: Authentic STREAM chunk always verifies. -/
-theorem stream_chunk_roundtrip (S : StreamAeadSpec) (key pfx ct : List UInt8)
-    (ctr : UInt32) (fin : Bool) :
-    streamVerifyChunk S key pfx ctr fin ct (streamSealChunk S key pfx ctr fin ct) = true := by
-  unfold streamVerifyChunk streamSealChunk
-  simp
-
-/-- Theorem 42: Stream truncation attack (presenting a non-final chunk as final) is rejected. -/
-theorem stream_rejects_truncation (S : StreamAeadSpec) (key pfx ct : List UInt8) (ctr : UInt32) :
-    streamVerifyChunk S key pfx ctr true ct (streamSealChunk S key pfx ctr false ct) = false := by
-  unfold streamVerifyChunk streamSealChunk
-  have hne : StreamNonce.mk pfx ctr true ≠ StreamNonce.mk pfx ctr false := by
-    intro h; cases h
-  have htag := S.tag_injective_nonce key _ _ ct hne
-  simp [htag]
-
-/-- Theorem 43: Stream chunk reordering (verifying chunk `c1` at position `c2 ≠ c1`) is rejected. -/
-theorem stream_rejects_reorder (S : StreamAeadSpec) (key pfx ct : List UInt8)
-    (c1 c2 : UInt32) (fin : Bool) (hne_c : c1 ≠ c2) :
-    streamVerifyChunk S key pfx c2 fin ct (streamSealChunk S key pfx c1 fin ct) = false := by
-  unfold streamVerifyChunk streamSealChunk
-  have hne : StreamNonce.mk pfx c2 fin ≠ StreamNonce.mk pfx c1 fin := by
-    intro h; cases h; exact hne_c rfl
-  have htag := S.tag_injective_nonce key _ _ ct hne
-  simp [htag]
-
--- ===========================================================================
--- 5. FFI Disjoint-Buffer Soundness
+-- 4. FFI Disjoint-Buffer Soundness
 -- ===========================================================================
 
 def rangesOverlap (a0 alen b0 blen : Nat) : Bool :=

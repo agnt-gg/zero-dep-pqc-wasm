@@ -1,6 +1,6 @@
 {
   "name": "@agnt-gg/pqc-wasm",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Zero-dependency, assumption-diverse post-quantum cryptography in freestanding WebAssembly (ML-KEM-1024, FrodoKEM-1344, ML-DSA-87, SLH-DSA, X25519, AES-256-GCM, APQW v1/v2 CMT-4 & APQS vaults, composite hybrid signatures)",
   "author": "AGNT (https://agnt.gg)",
   "publishConfig": {

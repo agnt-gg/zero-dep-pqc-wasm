@@ -195,18 +195,25 @@ static int run_ctgrind(void) {
     UNTAINT(ss2, 32);
     printf("  [OK] ML-KEM-1024 decaps (valid + FO-reject)\n");
 
-    /* 4. ML-DSA-87 signing runs without taint. Fiat-Shamir with aborts restarts when a candidate
-     *    signature is rejected, and that accept/reject verdict is public by design, so a taint
-     *    run would flag the restart branch on every signature. This step therefore checks only
-     *    that signing and verification read no uninitialised memory. */
+    /* 4. ML-DSA-87 signing: taint secret key components K (sk[32..64]), s1 || s2 || t0 (sk[128..4896]),
+     *    and signing randomness rnd[32]. Public rho (sk[0..32]) and tr = H(pk) (sk[64..128]) remain
+     *    public. sample_in_ball_ct and all rejection norm/hint checks run branch-free; only the
+     *    public Fiat-Shamir accept/reject verdict, single-block completion, and accepted signature
+     *    hint bits are declassified. */
     uint8_t dsa_seed[32], dsa_pk[2592], dsa_sk[4896], dsa_rnd[32], dsa_sig[4627];
     uint8_t msg[32] = "ctgrind-verification-message-01";
     fill_rand(dsa_seed, 32); fill_rand(dsa_rnd, 32);
     wasm_mldsa87_keygen_internal(dsa_seed, dsa_pk, dsa_sk);
-    /* Verify signing runs cleanly without uninitialized memory reads */
+    TAINT(dsa_sk + 32, 32);              /* secret PRF key K */
+    TAINT(dsa_sk + 128, 4896 - 128);     /* secret polynomials s1, s2, t0 */
+    TAINT(dsa_rnd, 32);                  /* hedged signing randomness */
     int32_t s_rc = wasm_mldsa87_sign_internal(dsa_sk, msg, 32, dsa_rnd, 0, dsa_sig);
+    UNTAINT(&s_rc, sizeof(s_rc));
+    UNTAINT(dsa_sig, sizeof(dsa_sig));
+    UNTAINT(dsa_sk, sizeof(dsa_sk));
+    UNTAINT(dsa_rnd, sizeof(dsa_rnd));
     int32_t v_rc = wasm_mldsa87_verify_internal(dsa_pk, msg, 32, dsa_sig, 4627, 0);
-    printf("  [OK] ML-DSA-87 sign+verify (sign=%d, verify=%d)\n", s_rc, v_rc);
+    printf("  [OK] ML-DSA-87 tainted sign+verify (sign=%d, verify=%d)\n", s_rc, v_rc);
 
     /* 5. Hybrid Vault seal & open: taint secret key components */
     uint8_t h_seed[96], h_pk[1600], h_sk[3232], r64[64], env[2048], v_out[128];

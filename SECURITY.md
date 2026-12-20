@@ -1,4 +1,4 @@
-# Security Policy: `pqc_core` v1.2.0
+# Security Policy: `pqc_core` v1.2.1
 
 ## Audit status
 
@@ -28,7 +28,7 @@ Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module struc
 
 - Incorrect output for any supported algorithm, or any divergence from the official test vectors.
 - Acceptance of a modified, truncated, reordered or relabelled envelope.
-- Secret-dependent branches or memory indices outside the six documented declassification points (`grep -rn declassify_u8 src/`).
+- Secret-dependent branches or memory indices outside the nine documented declassification points (`grep -rn declassify_u8 src/`).
 - Secret material remaining in memory after an operation returns.
 - Memory-safety faults reachable through the C ABI with any combination of pointers and lengths.
 - Any constant that the parameter audit accepts but that differs from its specification.
@@ -40,12 +40,12 @@ Both post-quantum KEMs are lattice-based. FrodoKEM removes ring and module struc
 - Compromise of the host's entropy source.
 - Loss or theft of a recipient's secret key, and the absence of forward secrecy that follows from the design.
 
-## Verification summary (v1.2.0)
+## Verification summary (v1.2.1)
 
-- 60 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only)
-- 20 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source
-- Miri on the unit tests, including `APQW` v2 and the C ABI layer (`pqc_stream_*_ctx`)
-- Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD and scalar builds (including `APQW` v1 & v2 open)
+- 55 kernel-checked Lean 4.36.0 theorems (0 `sorry`, 0 `native_decide`, standard axioms only; trivial `by simp` tautologies pruned)
+- 21 Kani 0.68.0 (CBMC 6.11.0) symbolic proofs on the Rust source (incl. `sample_in_ball_ct_byte`)
+- Miri on 15 unit tests, including `APQW` v2, `sample_in_ball_ct`, `pqc_stream_*_ctx`, and 46 KB Suite 3/4 FFI slots
+- Valgrind 3.22.0 taint tracking with a failing exit code, on SIMD and scalar builds (including ML-DSA-87 signing and `APQW` v1 & v2 open)
 - Paired timing tests with hardware cycle counters and in WebAssembly (portable & SIMD128)
 - 386 / 386 official test vectors (NIST ACVP, Wycheproof, and all 100 FrodoKEM-1344 reference vectors)
 - 70,503 differential and adversarial fuzz cases against OpenSSL and between build profiles

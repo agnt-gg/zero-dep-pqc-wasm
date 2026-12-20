@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.1
+
+Hardening, side-channel closure, Miri FFI coverage, and repository-hygiene release. Fully backward-compatible with v1.0–v1.2.0.
+
+### Added & Hardened
+
+- **Constant-time ML-DSA-87 `sample_in_ball_ct` + Valgrind `ctgrind` coverage on ML-DSA-87 signing**: replaced secret-indexed table swaps (`out[idx] = out[j]`) and data-dependent rejection loops on rejected signing iterations with a branchless 256-slot linear scan (`sample_in_ball_ct_byte`) and constant-time mask-selected sign shifts (`src/mldsa87.rs`), zeroized remaining ephemeral signing buffers (`c_tilde`, `w1_packed`, `c_poly`, `h`, `hint_buf`), and enabled Valgrind taint tracking on `K`, `s1 || s2 || t0`, and `rnd` in `verify/ctgrind_bench.c`.
+- **21st Kani CBMC proof (`kani_mldsa_sample_in_ball_ct_byte_exact`)**: symbolically proves every read/write/shift/index invariant of `sample_in_ball_ct_byte` across all `b: u8`, `idx in 196..=256`, and `signs: u64`.
+- **100% Miri coverage over the 46 KB / 43 KB Suite 3 & 4 `unsafe` FFI slot surface**: added `test_ffi_slots_suite_3_and_4_miri_fast` (runs in CI Miri in ~15 s) and optimized `KeySlot::wipe()` to volatile-zeroize active key lengths (`&mut self.data[0..self.len]`).
+- **Modularized `src/lib.rs` (2,790 lines → 52 lines)**: extracted `src/ffi.rs`, `src/tests.rs` (serialized slot tests via `SLOT_TEST_LOCK`), and `src/kani_proofs.rs`.
+- **Lean 4 proof hygiene (60 → 55 theorems)**: pruned 5 trivial 1-line `by simp` / constructor-injectivity model tautologies (`hybrid_sig_requires_both_components`, `stream_nonce_injective`, `stream_chunk_roundtrip`, `stream_rejects_truncation`, `stream_rejects_reorder`) so every remaining Lean theorem is non-trivial.
+- **Repository hygiene**: added `.gitattributes` (`linguist-generated`/`linguist-vendored` for `demo.html`, `dist/*`, `paper/*.pdf`, `verify/vectors/*`) and bumped `Dockerfile.reproducible` to `v1.2.1`.
+
 ## 1.2.0
 
 Additive security-hardening release. All v1.0/v1.1 `APQW` v1 and `APQS` v1 envelopes and exports remain backward-compatible.

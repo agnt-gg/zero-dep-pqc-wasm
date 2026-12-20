@@ -386,8 +386,8 @@ fn expand_mask_poly(rho_pp: &[u8; 64], nonce: u16, out: &mut [i32; N]) {
     ct_zeroize(&mut buf);
 }
 
-/// SampleInBall (FIPS 204 Algorithm 29, tau = 60).
-fn sample_in_ball(c_tilde: &[u8; C_TILDE_BYTES], out: &mut [i32; N]) {
+/// SampleInBall (FIPS 204 Algorithm 29, tau = 60) — public-input fast path for verification.
+pub(crate) fn sample_in_ball(c_tilde: &[u8; C_TILDE_BYTES], out: &mut [i32; N]) {
     let mut i = 0;
     while i < N {
         out[i] = 0;
@@ -425,6 +425,85 @@ fn sample_in_ball(c_tilde: &[u8; C_TILDE_BYTES], out: &mut [i32; N]) {
         signs >>= 1;
         idx += 1;
     }
+}
+
+/// One branchless step of FIPS 204 Algorithm 29 (SampleInBall) over a single candidate byte `b`.
+/// Zero secret-dependent branches, zero secret-dependent memory indices, and zero variable shifts.
+#[inline]
+pub(crate) fn sample_in_ball_ct_byte(b: u8, out: &mut [i32; N], idx: &mut u32, signs: &mut u64) {
+    let b32 = b as u32;
+    let cur_idx = *idx;
+    let need = ct_ult_u32(cur_idx, N as u32);
+    let ok = ct_ult_u32(b32, cur_idx.wrapping_add(1));
+    let accept = ct_barrier_u32(need & ok);
+    let sign_val = 1i32 - 2i32 * ((*signs & 1) as i32);
+
+    // Branchless read of out[b] across all 256 slots.
+    let mut old_j: i32 = 0;
+    let mut k = 0usize;
+    while k < N {
+        let eq_j = ct_eq_u32(k as u32, b32);
+        let m_j = 0u32.wrapping_sub(eq_j) as i32;
+        old_j |= out[k] & m_j;
+        k += 1;
+    }
+
+    // Branchless write: out[cur_idx] = old_j, then out[b] = sign_val (handles b == cur_idx identically).
+    k = 0;
+    while k < N {
+        let eq_idx = ct_eq_u32(k as u32, cur_idx);
+        let m_idx = 0u32.wrapping_sub(eq_idx & accept) as i32;
+        let eq_j = ct_eq_u32(k as u32, b32);
+        let m_j = 0u32.wrapping_sub(eq_j & accept) as i32;
+        let mut v = out[k];
+        v = (v & !m_idx) | (old_j & m_idx);
+        v = (v & !m_j) | (sign_val & m_j);
+        out[k] = v;
+        k += 1;
+    }
+
+    let smask = 0u64.wrapping_sub(accept as u64);
+    *signs = ((*signs >> 1) & smask) | (*signs & !smask);
+    *idx = cur_idx.wrapping_add(accept);
+}
+
+/// Constant-time SampleInBall (FIPS 204 Algorithm 29, tau = 60) for signing.
+/// On rejected signing iterations `c_tilde` is secret; this implementation performs zero
+/// secret-dependent branches or table lookups and completes within a single SHAKE256 block
+/// with probability > 1 - 10^-35, falling back cleanly if a second block is ever needed.
+pub(crate) fn sample_in_ball_ct(c_tilde: &[u8; C_TILDE_BYTES], out: &mut [i32; N]) {
+    let mut i = 0;
+    while i < N {
+        out[i] = 0;
+        i += 1;
+    }
+    let mut sp = Sponge::shake256();
+    sp.absorb(c_tilde);
+    sp.finalize(0x1F);
+
+    let mut buf = [0u8; 136];
+    sp.squeeze_block(&mut buf);
+
+    let mut signs: u64 = u64::from_le_bytes([
+        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+    ]);
+    let mut idx: u32 = (N - TAU) as u32;
+
+    let mut pos = 8usize;
+    while pos < 136 {
+        sample_in_ball_ct_byte(buf[pos], out, &mut idx, &mut signs);
+        pos += 1;
+    }
+    // Single-block completion check (true with probability > 1 - 10^-35 for random c_tilde).
+    while crate::ct::declassify_u8(ct_eq_u32(idx, N as u32) as u8) == 0 {
+        sp.squeeze_block(&mut buf);
+        pos = 0;
+        while pos < 136 {
+            sample_in_ball_ct_byte(buf[pos], out, &mut idx, &mut signs);
+            pos += 1;
+        }
+    }
+    ct_zeroize(&mut buf);
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +686,8 @@ fn pack_hints(h: &[[u8; N]; K], out: &mut [u8; OMEGA + K]) {
     while r < K {
         let mut j = 0;
         while j < N {
-            if h[r][j] != 0 {
+            // Only invoked after a signature attempt is accepted; hint bits are public signature output.
+            if crate::ct::declassify_u8(h[r][j]) != 0 {
                 out[idx] = j as u8;
                 idx += 1;
             }
@@ -898,7 +978,7 @@ fn sign_from_mu(sk: &[u8; SK_BYTES], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u
             sp.squeeze(&mut c_tilde);
         }
 
-        sample_in_ball(&c_tilde, &mut c_poly);
+        sample_in_ball_ct(&c_tilde, &mut c_poly);
         ntt(&mut c_poly);
 
         // Evaluate ALL three rejection predicates (z, r0, ct0/h) across every
@@ -955,7 +1035,9 @@ fn sign_from_mu(sk: &[u8; SK_BYTES], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u
         // Reject iff h_weight > OMEGA, i.e., !(h_weight < OMEGA + 1)
         reject |= ct_ult_u32(h_weight, (OMEGA + 1) as u32) ^ 1;
 
-        if crate::ct::ct_barrier_u32(reject) != 0 {
+        // Fiat-Shamir with Aborts: accept/reject verdict is public by design, while all
+        // individual norm/hint checks and rejected c_tilde/y/z stay secret and branch-free.
+        if crate::ct::declassify_u8(crate::ct::ct_barrier_u32(reject) as u8) != 0 {
             continue;
         }
 
@@ -977,12 +1059,16 @@ fn sign_from_mu(sk: &[u8; SK_BYTES], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u
         let mut hint_buf = [0u8; OMEGA + K];
         pack_hints(&h, &mut hint_buf);
         copy_bytes(&mut sig[soff..soff + OMEGA + K], &hint_buf);
+        ct_zeroize(&mut hint_buf);
         success = true;
         break;
     }
 
     // Zeroize all secret signing state
     ct_zeroize(&mut rho_pp);
+    ct_zeroize(&mut c_tilde);
+    ct_zeroize(&mut w1_packed);
+    ct_zeroize_i32(&mut c_poly);
     i = 0;
     while i < L {
         ct_zeroize_i32(&mut s1_hat[i]);
@@ -997,6 +1083,7 @@ fn sign_from_mu(sk: &[u8; SK_BYTES], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u
         ct_zeroize_i32(&mut t0_hat[i]);
         ct_zeroize_i32(&mut w[i]);
         ct_zeroize_i32(&mut cs2[i]);
+        ct_zeroize(&mut h[i]);
         i += 1;
     }
     ct_zeroize_i32(&mut ct0);
